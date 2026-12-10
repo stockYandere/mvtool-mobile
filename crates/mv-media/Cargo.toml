@@ -1,0 +1,8 @@
+[package]
+name = "mv-media"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+encoding_rs = "0.8"
