@@ -331,6 +331,9 @@ pub struct Scene {
     /// Custom hand-drawn regions; empty uses the fixed template.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub regions: Vec<crate::Region>,
+    /// One-time upgrade of legacy drawn layouts to individually filled photos.
+    #[serde(default)]
+    pub region_fill_initialized: bool,
     /// Position of the main divider for templates that have one (0.1 – 0.9).
     #[serde(default = "half")]
     pub ratio: f32,

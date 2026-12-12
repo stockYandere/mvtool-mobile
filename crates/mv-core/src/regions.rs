@@ -2,7 +2,7 @@
 //! a polyline, so saving, hit testing and exporting use the same boundary.
 use serde::{Deserialize, Serialize};
 
-use crate::{Cell, Project, Rect, Scene};
+use crate::{Cell, Fit, Motion, Project, Rect, Scene, View};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Point {
@@ -119,17 +119,39 @@ pub fn split_region(region: &[Point], stroke: &[Point]) -> Result<(Region, Regio
     if stroke.len() < 2 {
         return Err(fail());
     }
-    // A small finger-sized tolerance for curves ending just short of an edge.
-    for k in [0, stroke.len() - 1] {
+    // Extend only the ends along their tangents. Keep every interior sample:
+    // replacing the whole stroke with its chord would destroy the curve.
+    let mut extensions = [None, None];
+    for (end, k) in [0, stroke.len() - 1].into_iter().enumerate() {
         if region_contains(region, stroke[k]) {
             let nearest = edges(region)
                 .map(|(a, b)| project(stroke[k], a, b))
                 .min_by(|a, b| distance2(*a, stroke[k]).total_cmp(&distance2(*b, stroke[k])))
                 .unwrap();
-            if distance2(nearest, stroke[k]) <= 0.04 * 0.04 {
+            if distance2(nearest, stroke[k]) <= EPS * EPS {
                 stroke[k] = nearest;
+                continue;
             }
+            let other = if end == 0 {
+                stroke.iter().skip(1).find(|p| distance2(**p, stroke[k]) > 0.02 * 0.02).copied().unwrap_or(stroke[1])
+            } else {
+                stroke.iter().rev().skip(1).find(|p| distance2(**p, stroke[k]) > 0.02 * 0.02).copied().unwrap_or(stroke[k - 1])
+            };
+            let length = distance2(stroke[k], other).sqrt();
+            let far =
+                Point { x: stroke[k].x + (stroke[k].x - other.x) * 4.0 / length, y: stroke[k].y + (stroke[k].y - other.y) * 4.0 / length };
+            extensions[end] = edges(region)
+                .filter_map(|(a, b)| intersection(stroke[k], far, a, b))
+                .filter(|(t, _, _)| *t > EPS)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, _, p)| p);
         }
+    }
+    if let Some(p) = extensions[0] {
+        stroke.insert(0, p);
+    }
+    if let Some(p) = extensions[1] {
+        stroke.push(p);
     }
     if !simple(&stroke, false) {
         return Err(fail());
@@ -193,6 +215,16 @@ pub fn split_region(region: &[Point], stroke: &[Point]) -> Result<(Region, Regio
 }
 
 impl Scene {
+    pub fn init_region_fill(&mut self) {
+        if self.regions.is_empty() || self.region_fill_initialized {
+            return;
+        }
+        for cell in &mut self.cells {
+            fill_region_cell(cell);
+        }
+        self.region_fill_initialized = true;
+    }
+
     pub fn regions(&self) -> Vec<Region> {
         if !self.regions.is_empty() {
             return self.regions.clone();
@@ -221,25 +253,37 @@ impl Scene {
 }
 
 impl Project {
-    /// Replaces the selected region by two pieces, each inheriting its photo and
-    /// framing. Every other region and the scene timing stay unchanged.
+    /// Replaces the selected region by two pieces, each inheriting its
+    /// photo, fitted to fill each new shape. Other edited regions stay unchanged.
     pub fn draw_split(&mut self, scene: usize, cell: usize, stroke: &[Point]) -> Result<usize, String> {
         let s = self.scenes.get_mut(scene).ok_or("장면을 찾을 수 없습니다")?;
         let mut regions = s.regions();
         let polygon = regions.get(cell).ok_or("나눌 영역을 선택하세요")?;
         let (one, two) = split_region(polygon, stroke)?;
-        let original = s.cells.get(cell).cloned().ok_or("사진이 있는 영역을 선택하세요")?;
+        let mut original = s.cells.get(cell).cloned().ok_or("사진이 있는 영역을 선택하세요")?;
         if original.media.is_none() {
             return Err("사진이 있는 영역을 선택하세요".into());
         }
         let count = regions.len();
+        fill_region_cell(&mut original);
         regions.splice(cell..=cell, [one, two]);
         s.cells.resize_with(count, Cell::default);
         s.cells.splice(cell..=cell, [original.clone(), original]);
         s.regions = regions;
+        s.init_region_fill();
         self.version = crate::PROJECT_VERSION;
         Ok(cell)
     }
+}
+
+fn fill_region_cell(cell: &mut Cell) {
+    cell.fit = Fit::Cover;
+    cell.zoom = 1.0;
+    cell.pan_x = 0.0;
+    cell.pan_y = 0.0;
+    cell.motion = Motion::None;
+    cell.start_view = View::default();
+    cell.end_view = View::default();
 }
 
 /// Find a sizeable axis-aligned rectangle of the requested normalized aspect
@@ -360,9 +404,11 @@ mod tests {
         }
         assert_eq!(p.total_ms(), duration);
         assert!(p.scenes[0].cells.iter().all(|c| c.media == Some(id)));
+        assert!(p.scenes[0].cells.iter().all(|c| c.fit == Fit::Cover));
         let before = p.scenes[0].cells.clone();
         assert!(p.place_photo(0, 12, b));
         assert_eq!(p.scenes[0].cells[12].media, Some(b));
+        assert_eq!(p.scenes[0].cells[12].fit, Fit::Cover);
         assert_eq!(&p.scenes[0].cells[..12], &before[..12]);
         let restored = crate::io::from_json(&crate::io::to_json(&p)).unwrap();
         assert_eq!(restored, p);
@@ -370,6 +416,45 @@ mod tests {
         p.set_template(0, Template::Grid4);
         assert!(p.scenes[0].regions.is_empty());
     }
+    #[test]
+    fn curves_keep_their_bend_and_extend_only_the_ends() {
+        let cut = [pt(0.08, 0.25), pt(0.25, 0.5), pt(0.5, 0.8), pt(0.75, 0.5), pt(0.92, 0.25)];
+        let (a, b) = conserved(&square(), &cut);
+        for region in [&a, &b] {
+            for sample in cut {
+                assert!(region.contains(&sample), "lost curve sample {sample:?}");
+            }
+        }
+        // A chord at y=.25 would put both points on the same side.
+        assert_ne!(region_contains(&a, pt(0.5, 0.6)), region_contains(&a, pt(0.5, 0.9)));
+        assert_ne!(region_contains(&b, pt(0.5, 0.6)), region_contains(&b, pt(0.5, 0.9)));
+    }
+
+    #[test]
+    fn legacy_region_fill_migrates_once_and_keeps_later_edits() {
+        let mut p = Project::new(160, 90);
+        p.settings.default_fit = Some(Fit::Contain);
+        let id = p.add_media("a", "a", MediaKind::Image, None);
+        p.insert_images(0, &[id, id], Template::Single);
+        p.draw_split(0, 0, &[pt(0.0, 0.0), pt(1.0, 1.0)]).unwrap();
+        p.scenes[0].region_fill_initialized = false;
+        p.scenes[0].cells[0].fit = Fit::Contain;
+        p.scenes[0].cells[0].zoom = 3.0;
+        for s in &mut p.scenes {
+            s.init_region_fill();
+        }
+        assert_eq!(p.scenes[0].cells[0].fit, Fit::Cover);
+        assert_eq!(p.scenes[0].cells[0].zoom, 1.0);
+        assert_eq!(p.scenes[1].cells[0].fit, Fit::Contain);
+        p.scenes[0].cells[0].zoom = 2.0;
+        p.scenes[0].cells[0].pan_x = 0.4;
+        let mut restored = crate::io::from_json(&crate::io::to_json(&p)).unwrap();
+        for s in &mut restored.scenes {
+            s.init_region_fill();
+        }
+        assert_eq!(restored, p);
+    }
+
     #[test]
     fn invalid_strokes_do_not_change_the_project() {
         let mut p = Project::new(160, 90);
@@ -379,7 +464,6 @@ mod tests {
         for cut in [
             vec![],
             vec![pt(0.5, 0.5)],
-            vec![pt(0.2, 0.2), pt(0.8, 0.8)],
             vec![pt(0.0, 0.2), pt(0.8, 0.8), pt(0.2, 0.8), pt(1.0, 0.2)],
             vec![pt(f32::NAN, 0.0), pt(1.0, 1.0)],
         ] {

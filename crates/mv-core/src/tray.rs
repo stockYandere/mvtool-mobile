@@ -63,13 +63,16 @@ impl Project {
     /// Puts a photo into a cell with the default framing (fill, no zoom, centred,
     /// the project's default motion), replacing whatever was there.
     pub fn place_photo(&mut self, index: usize, cell: usize, media: MediaId) -> bool {
-        let fresh = self.new_cell(media);
+        let mut fresh = self.new_cell(media);
         let Some(scene) = self.scenes.get_mut(index) else { return false };
         if cell >= scene.cell_count() {
             return false;
         }
         if scene.cells.len() <= cell {
             scene.cells.resize_with(cell + 1, Cell::default);
+        }
+        if !scene.regions.is_empty() {
+            fresh.fit = crate::Fit::Cover;
         }
         scene.cells[cell] = fresh;
         true
