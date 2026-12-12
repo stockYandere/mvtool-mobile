@@ -269,6 +269,9 @@ impl Project {
         regions.splice(cell..=cell, [one, two]);
         s.cells.resize_with(count, Cell::default);
         s.cells.splice(cell..=cell, [original.clone(), original]);
+        if s.regions.is_empty() {
+            s.region_fill_initialized = false;
+        }
         s.regions = regions;
         s.init_region_fill();
         self.version = crate::PROJECT_VERSION;
@@ -415,6 +418,10 @@ mod tests {
         assert_eq!(restored.scenes[0].cell_count(), 13);
         p.set_template(0, Template::Grid4);
         assert!(p.scenes[0].regions.is_empty());
+        p.settings.default_fit = Some(Fit::Contain);
+        p.place_photo(0, 1, b);
+        p.draw_split(0, 0, &[pt(0.0, 0.25), pt(0.5, 0.25)]).unwrap();
+        assert!(p.scenes[0].cells.iter().all(|c| c.fit == Fit::Cover));
     }
     #[test]
     fn curves_keep_their_bend_and_extend_only_the_ends() {
