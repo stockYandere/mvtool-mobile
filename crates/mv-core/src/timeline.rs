@@ -105,6 +105,7 @@ mod tests {
             id,
             duration_ms: ms,
             regions: vec![],
+            region_fill_initialized: false,
             template: Template::Single,
             ratio: 0.5,
             cells: vec![],

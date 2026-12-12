@@ -100,6 +100,7 @@ impl Project {
             duration_ms: self.settings.default_scene_ms.max(MIN_SCENE_MS),
             template,
             regions: Vec::new(),
+            region_fill_initialized: false,
             ratio: template.default_ratio(),
             cells,
             transition: self.settings.default_transition,
@@ -394,7 +395,12 @@ impl Project {
         let motion = self.settings.default_motion;
         scene.cells[cell] = match scene.cells[cell].media {
             Some(_) => Cell { media: Some(media), ..scene.cells[cell].clone() },
-            None => Cell { media: Some(media), motion, fit: self.settings.default_fit.unwrap_or_default(), ..Cell::default() },
+            None => Cell {
+                media: Some(media),
+                motion,
+                fit: if scene.regions.is_empty() { self.settings.default_fit.unwrap_or_default() } else { Fit::Cover },
+                ..Cell::default()
+            },
         };
     }
 }

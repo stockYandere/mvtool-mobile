@@ -169,6 +169,9 @@ impl Engine {
 
     fn replace(&self, mut project: Project) {
         init_photo_framing(&mut project);
+        for scene in &mut project.scenes {
+            scene.init_region_fill();
+        }
         project.init_photo_tray();
         let mut st = self.state.lock().unwrap();
         st.project = Arc::new(project);

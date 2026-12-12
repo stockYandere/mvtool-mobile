@@ -1389,7 +1389,7 @@ class _FrameSheetState extends State<_FrameSheet> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const _SheetTitle('화면'),
-            const Text('사진 기본 배치: 전체 맞춤 · 검은 여백', style: TextStyle(fontSize: 12, color: Colors.white70)),
+            const Text('일반 사진: 전체 맞춤 · 그리기 영역: 꽉 채우기', style: TextStyle(fontSize: 12, color: Colors.white70)),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('자동 효과 (움직임·전환)'),

@@ -50,6 +50,12 @@ class DrawingEngine implements Engine {
       ];
       final cells = s['cells'] as List;
       cells.insert(k + 1, copyJson(cells[k] as Json));
+    } else if (op == 'checkpoint') {
+      undo.add(copyJson(project));
+      redo.clear();
+    } else if (op == 'set_scene') {
+      project = copyJson(project);
+      project.scenes[args['index'] as int] = copyJson(args['scene'] as Json);
     } else if (op == 'undo') {
       redo.add(copyJson(project));
       project = undo.removeLast();
@@ -106,6 +112,10 @@ void main() {
   });
 
   testWidgets('draw straight, reselect and split again, undo/redo, then send a curve', (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     final dir = Directory.systemTemp.createTempSync('mvtool-drawing-test');
     final engine = DrawingEngine(project());
     final c = EditorController(engine, dir, engine.project);
@@ -128,23 +138,26 @@ void main() {
       await tester.pump();
     }
 
+    expect(tester.widget<FilterChip>(find.widgetWithText(FilterChip, '직선 보정')).selected, isFalse);
+    await tester.tap(find.text('직선 보정'));
+    await tester.pump();
     await draw([Offset(rect.width * .2, rect.height * .5), Offset(rect.width * .8, rect.height * .5)]);
     expect(find.text('배치 그리기 · 2칸'), findsOneWidget);
     expect((engine.requests.first['stroke'] as List).length, 2);
     await tester.tapAt(rect.topLeft + Offset(rect.width * .75, rect.height * .5));
     await tester.pump();
-    expect(find.text('2번 영역'), findsOneWidget);
+    expect(find.textContaining('2번 영역 ·'), findsOneWidget);
     await draw([Offset(rect.width * .65, rect.height * .2), Offset(rect.width * .85, rect.height * .8)]);
     expect(engine.requests.last['cell'], 1);
     expect(find.text('배치 그리기 · 3칸'), findsOneWidget);
     expect(c.project.scenes[0]['cells'], everyElement(containsPair('media', 7)));
-    await tester.tap(find.byTooltip('선 실행 취소'));
+    await tester.tap(find.byTooltip('실행 취소'));
     await tester.pump();
     expect(find.text('배치 그리기 · 2칸'), findsOneWidget);
-    await tester.tap(find.byTooltip('선 다시 실행'));
+    await tester.tap(find.byTooltip('다시 실행'));
     await tester.pump();
     expect(find.text('배치 그리기 · 3칸'), findsOneWidget);
-    await tester.tap(find.text('곡선'));
+    await tester.tap(find.text('직선 보정'));
     await tester.pump();
     rect = tester.getRect(canvas);
     await draw([
@@ -155,6 +168,41 @@ void main() {
     ]);
     expect((engine.requests.last['stroke'] as List).length, greaterThan(2));
     expect(find.text('배치 그리기 · 4칸'), findsOneWidget);
+    final before = copyJson(c.project.scenes[0]);
+    await tester.tap(find.text('사진 조정'));
+    await tester.pump();
+    rect = tester.getRect(canvas);
+    await draw([
+      Offset(rect.width * .8, rect.height * .5),
+      Offset(rect.width * .85, rect.height * .5),
+      Offset(rect.width * .9, rect.height * .5),
+      Offset(rect.width * .95, rect.height * .5),
+    ]);
+    final cells = c.project.scenes[0]['cells'] as List;
+    expect(cells.length, 4);
+    expect(engine.requests.length, 3);
+    expect(cells[3]['fit'], 'Cover');
+    expect(cells[3]['pan_x'], lessThan(0));
+    expect(cells.sublist(0, 3), (before['cells'] as List).sublist(0, 3));
+    final left = await tester.startGesture(rect.topLeft + Offset(rect.width * .8, rect.height * .4), pointer: 1);
+    final right = await tester.startGesture(rect.topLeft + Offset(rect.width * .9, rect.height * .6), pointer: 2);
+    await tester.pump();
+    await left.moveBy(Offset(-rect.width * .04, -rect.height * .08));
+    await right.moveBy(Offset(rect.width * .04, rect.height * .08));
+    await tester.pump();
+    await left.moveBy(Offset(-rect.width * .02, -rect.height * .04));
+    await right.moveBy(Offset(rect.width * .02, rect.height * .04));
+    await tester.pump();
+    await left.up();
+    await right.up();
+    await tester.pump();
+    expect((c.project.scenes[0]['cells'] as List)[3]['zoom'], greaterThan(1));
+    expect((c.project.scenes[0]['cells'] as List).sublist(0, 3), (before['cells'] as List).sublist(0, 3));
+    await tester.tap(find.byTooltip('실행 취소'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('실행 취소'));
+    await tester.pump();
+    expect(c.project.scenes[0], before);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     await c.save(); // Cancel the autosave timer before tearing down the fixture.

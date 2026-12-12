@@ -627,6 +627,40 @@ mod tests {
     }
 
     #[test]
+    fn curved_regions_render_the_bend_and_fill_both_sides() {
+        use mv_core::Point;
+        let mut p = Project::new(160, 90);
+        p.settings.default_fit = Some(Fit::Contain);
+        let a = p.add_media("a", "a", MediaKind::Image, None);
+        let b = p.add_media("b", "b", MediaKind::Image, None);
+        p.insert_images(0, &[a], Template::Single);
+        p.draw_split(
+            0,
+            0,
+            &[
+                Point { x: 0.08, y: 0.25 },
+                Point { x: 0.25, y: 0.5 },
+                Point { x: 0.5, y: 0.8 },
+                Point { x: 0.75, y: 0.5 },
+                Point { x: 0.92, y: 0.25 },
+            ],
+        )
+        .unwrap();
+        p.place_photo(0, 1, b);
+        let cache = ImageCache::new(160);
+        cache.insert(a, solid(9, 16, (255, 0, 0)));
+        cache.insert(b, solid(9, 16, (0, 0, 255)));
+        let f = Renderer::new().frame(&p, &cache, 1000, 160, 90, Quality::High);
+        // Same x, below the chord, but opposite sides of the real curve.
+        assert_ne!(px(&f, 80, 50), px(&f, 80, 82));
+        // Portraits fill the entire curved regions, even at their far sides.
+        for (x, y) in [(8, 8), (151, 8), (8, 82), (151, 82), (80, 50), (80, 82)] {
+            let k = p.scenes[0].cell_at(x as f32 / 160.0, y as f32 / 90.0).unwrap();
+            assert_eq!(px(&f, x, y), if k == 0 { (255, 0, 0) } else { (0, 0, 255) });
+        }
+    }
+
+    #[test]
     fn rounded_cells_leave_corners_to_the_background() {
         let mut p = Project::new(100, 100);
         p.settings.motion_amount = 0.0;

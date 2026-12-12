@@ -24,7 +24,12 @@ class _DrawLayoutPageState extends State<DrawLayoutPage> {
   EditorController get c => widget.c;
   Json get scene => c.project.scenes[widget.scene];
   late int active = widget.initialCell;
-  bool curved = false;
+  bool curved = true;
+  bool photoMode = false;
+  Json? photoStart, photoPending;
+  Offset photoOrigin = Offset.zero;
+  Future<void>? photoSave, photoCheckpoint;
+  bool photoChanged = false;
   bool busy = false;
   bool rendering = false;
   bool again = false;
@@ -81,6 +86,71 @@ class _DrawLayoutPageState extends State<DrawLayoutPage> {
   }
 
   Offset _norm(Offset p) => Offset(p.dx / frameSize.width, p.dy / frameSize.height);
+
+  void _photoStart(ScaleStartDetails d) {
+    if (busy) return;
+    final n = _norm(d.localFocalPoint);
+    final k = sceneCellAt(scene, n.dx, n.dy);
+    if (k == null) return;
+    setState(() {
+      active = k;
+      busy = true;
+      error = null;
+    });
+    photoStart = copyJson(scene);
+    photoOrigin = d.localFocalPoint;
+    photoChanged = false;
+    photoCheckpoint = null;
+  }
+
+  void _photoMove(ScaleUpdateDetails d) {
+    final start = photoStart;
+    if (start == null) return;
+    final next = copyJson(start);
+    final source = (start['cells'] as List)[active] as Json;
+    final cell = (next['cells'] as List)[active] as Json;
+    final r = sceneRects(start)[active];
+    final delta = _norm(d.localFocalPoint - photoOrigin);
+    final zoom = (((source['zoom'] as num?)?.toDouble() ?? 1) * d.scale).clamp(1.0, 5.0);
+    cell['fit'] = 'Cover';
+    cell['zoom'] = zoom;
+    cell['pan_x'] = (((source['pan_x'] as num?)?.toDouble() ?? 0) - delta.dx / r[2] * 2 / zoom).clamp(-1.0, 1.0);
+    cell['pan_y'] = (((source['pan_y'] as num?)?.toDouble() ?? 0) - delta.dy / r[3] * 2 / zoom).clamp(-1.0, 1.0);
+    if (!photoChanged) photoCheckpoint = c.checkpoint();
+    photoChanged = true;
+    photoPending = next;
+    photoSave ??= _savePhoto();
+  }
+
+  Future<void> _savePhoto() async {
+    try {
+      await photoCheckpoint;
+      while (photoPending != null) {
+        final next = photoPending!;
+        photoPending = null;
+        await c.run('set_scene', {'index': widget.scene, 'scene': next, 'history': false});
+      }
+    } on EngineError catch (e) {
+      if (mounted) setState(() => error = e.message);
+    } finally {
+      photoSave = null;
+    }
+  }
+
+  Future<void> _photoEnd(ScaleEndDetails d) async {
+    if (photoStart == null) return;
+    await photoCheckpoint;
+    await photoSave;
+    photoStart = null;
+    if (!mounted) return;
+    setState(() {
+      busy = false;
+      if (photoChanged) {
+        undos++;
+        redos = 0;
+      }
+    });
+  }
 
   void _start(DragStartDetails d) {
     if (busy) return;
@@ -184,8 +254,8 @@ class _DrawLayoutPageState extends State<DrawLayoutPage> {
         appBar: AppBar(
           title: Text('배치 그리기 · $count칸', style: const TextStyle(fontSize: 16)),
           actions: [
-            IconButton(tooltip: '선 실행 취소', onPressed: !busy && undos > 0 ? () => _history(false) : null, icon: const Icon(Icons.undo)),
-            IconButton(tooltip: '선 다시 실행', onPressed: !busy && redos > 0 ? () => _history(true) : null, icon: const Icon(Icons.redo)),
+            IconButton(tooltip: '실행 취소', onPressed: !busy && undos > 0 ? () => _history(false) : null, icon: const Icon(Icons.undo)),
+            IconButton(tooltip: '다시 실행', onPressed: !busy && redos > 0 ? () => _history(true) : null, icon: const Icon(Icons.redo)),
             TextButton(onPressed: busy ? null : () => Navigator.pop(context), child: const Text('완료')),
           ],
         ),
@@ -196,17 +266,23 @@ class _DrawLayoutPageState extends State<DrawLayoutPage> {
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 child: Row(
                   children: [
-                    ChoiceChip(label: const Text('직선·대각선'), selected: !curved, onSelected: busy ? null : (_) => setState(() => curved = false)),
+                    ChoiceChip(label: const Text('그리기'), selected: !photoMode, onSelected: busy ? null : (_) => setState(() => photoMode = false)),
                     const SizedBox(width: 8),
-                    ChoiceChip(label: const Text('곡선'), selected: curved, onSelected: busy ? null : (_) => setState(() => curved = true)),
+                    ChoiceChip(label: const Text('사진 조정'), selected: photoMode, onSelected: busy ? null : (_) => setState(() => photoMode = true)),
+                    if (!photoMode) ...[
+                      const SizedBox(width: 8),
+                      FilterChip(label: const Text('직선 보정'), selected: !curved, onSelected: busy ? null : (v) => setState(() => curved = !v)),
+                    ],
                     const Spacer(),
-                    Text('${active + 1}번 영역', style: const TextStyle(fontSize: 12)),
                   ],
                 ),
               ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Text(curved ? '나눌 영역을 탭한 뒤, 가장자리에서 다른 가장자리까지 그리세요' : '나눌 영역을 탭한 뒤 선을 그리세요 · 가장자리까지 자동 연장', style: const TextStyle(fontSize: 12)),
+                child: Text(
+                  photoMode ? '${active + 1}번 영역 · 사진을 끌어 이동 · 두 손가락으로 확대' : '${active + 1}번 영역 · ${curved ? '그린 곡선대로 분할' : '직선·대각선으로 보정'} · 끝은 가장자리까지 자동 연장',
+                  style: const TextStyle(fontSize: 12),
+                ),
               ),
               Expanded(
                 child: Center(
@@ -239,10 +315,13 @@ class _DrawLayoutPageState extends State<DrawLayoutPage> {
                                       c.select(Sel.scene, scene: widget.scene, cell: k);
                                     }
                                   },
-                            onPanStart: _start,
-                            onPanUpdate: _move,
-                            onPanEnd: _end,
-                            onPanCancel: () => setState(stroke.clear),
+                            onPanStart: photoMode ? null : _start,
+                            onPanUpdate: photoMode ? null : _move,
+                            onPanEnd: photoMode ? null : _end,
+                            onPanCancel: photoMode ? null : () => setState(stroke.clear),
+                            onScaleStart: photoMode ? _photoStart : null,
+                            onScaleUpdate: photoMode ? _photoMove : null,
+                            onScaleEnd: photoMode ? _photoEnd : null,
                             child: ClipRect(
                               child: Stack(
                                 fit: StackFit.expand,
@@ -266,7 +345,7 @@ class _DrawLayoutPageState extends State<DrawLayoutPage> {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Text(
-                    error ?? '나눈 영역도 계속 나눌 수 있어요. 완료 후 영역을 눌러 사진을 바꾸세요.',
+                    error ?? '각 도형은 사진으로 꽉 채워져요. 사진 조정에서 위치·확대를 바꾸세요. 완료 후 영역을 눌러 사진을 바꿀 수 있어요.',
                     style: TextStyle(fontSize: 12, color: error == null ? Colors.white70 : Colors.orange),
                   ),
                 ),
