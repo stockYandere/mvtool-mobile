@@ -645,6 +645,23 @@ impl Engine {
                 let index: usize = arg(cmd, "index")?;
                 self.edit(cmd, |p| Ok(json!(p.fill_from_next(index))))
             }
+            "set_cell_entrance" => {
+                let index: usize = arg(cmd, "scene")?;
+                let cell: usize = arg(cmd, "cell")?;
+                let entrance: Option<mv_core::CellEntrance> = arg(cmd, "entrance")?;
+                self.edit(cmd, |p| {
+                    let scene = p.scenes.get_mut(index).ok_or("장면이 없습니다")?;
+                    let target = scene.cells.get_mut(cell).ok_or("사진 영역이 없습니다")?;
+                    if let Some(e) = entrance
+                        && let Some(start) = e.start_ms
+                        && (start < 0 || start as u64 >= scene.duration_ms)
+                    {
+                        return Err("선택한 장면 안에서 등장 시간을 정해 주세요".into());
+                    }
+                    target.entrance = entrance;
+                    Ok(Value::Null)
+                })
+            }
             "set_scene" => {
                 let index: usize = arg(cmd, "index")?;
                 let mut scene: mv_core::Scene = arg(cmd, "scene")?;
@@ -997,6 +1014,32 @@ mod tests {
         e.replace(serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap());
         assert_eq!(e.project().scenes[0].cells[0].fit, Fit::Contain);
         assert_eq!(e.project().scenes[0].cells[0].zoom, 1.25);
+    }
+
+    #[test]
+    fn region_entrance_edits_are_atomic_undoable_and_saved() {
+        let e = Engine::default();
+        run(&e, json!({"op":"new","width":90,"height":160}));
+        run(&e, json!({"op":"add_images","paths":["/a.png","/b.png"]}));
+        run(&e, json!({"op":"set_template","index":0,"template":"Rows2"}));
+        run(&e, json!({"op":"fill_from_next","index":0}));
+        let original = e.project();
+        run(&e, json!({"op":"set_cell_entrance","scene":0,"cell":1,"entrance":{"start_ms":500,"fade_ms":null}}));
+        let edited = e.project();
+        assert_eq!(edited.scenes[0].cells[1].entrance.unwrap().start_ms, Some(500));
+        assert_eq!(edited.scenes[0].cells[0], original.scenes[0].cells[0]);
+        for start in [-1, edited.scenes[0].duration_ms as i64] {
+            let reply = e.call(&json!({"op":"set_cell_entrance","scene":0,"cell":1,"entrance":{"start_ms":start,"fade_ms":null}}));
+            assert!(reply["error"].is_string());
+            assert_eq!(e.project(), edited);
+        }
+        run(&e, json!({"op":"undo"}));
+        assert_eq!(e.project(), original);
+        run(&e, json!({"op":"redo"}));
+        assert_eq!(e.project(), edited);
+        let loaded = mv_core::io::from_json(&mv_core::io::to_json(&edited)).unwrap();
+        e.replace(loaded);
+        assert_eq!(e.project(), edited);
     }
 
     #[test]

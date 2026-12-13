@@ -215,6 +215,27 @@ pub fn split_region(region: &[Point], stroke: &[Point]) -> Result<(Region, Regio
 }
 
 impl Scene {
+    /// Automatic entrance: 15% of visible duration, at most one second, and
+    /// at most half the time to the next distinct entrance. Simultaneous
+    /// entrances share the same fade; missing/empty slots do not constrain it.
+    pub fn entrance_fade_ms(&self, cell: usize, fps: u32) -> u64 {
+        let Some(e) = self.cells.get(cell).and_then(|c| c.entrance) else { return 0 };
+        if let Some(ms) = e.fade_ms {
+            return ms;
+        }
+        let Some(start) = e.start_ms else { return 0 };
+        let remaining = (i128::from(self.duration_ms) - i128::from(start)).clamp(0, i128::from(u64::MAX)) as u64;
+        let frame = 1000 / u64::from(fps.max(1));
+        let mut ms = ((remaining as f64 * 0.15).round() as u64).clamp(frame.max(1), 1000).min(remaining);
+        if let Some(next) =
+            self.cells.iter().filter(|c| c.media.is_some()).filter_map(|c| c.entrance?.start_ms).filter(|&t| t > start).min()
+        {
+            let gap = (i128::from(next) - i128::from(start)).min(i128::from(u64::MAX)) as u64;
+            ms = ms.min((gap / 2).max(1));
+        }
+        ms
+    }
+
     pub fn init_region_fill(&mut self) {
         if (self.regions.is_empty() && self.template.cell_count() == 1) || self.region_fill_initialized {
             return;

@@ -74,6 +74,8 @@ impl Project {
         if scene.cell_count() > 1 {
             fresh.fit = crate::Fit::Cover;
         }
+        fresh.entrance = scene.cells[cell].entrance;
+        fresh.entrance_order = scene.cells[cell].entrance_order;
         scene.cells[cell] = fresh;
         true
     }

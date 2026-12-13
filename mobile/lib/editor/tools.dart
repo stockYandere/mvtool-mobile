@@ -792,6 +792,7 @@ class Tools {
           ToolItem(Icons.content_cut, '분할', split),
           ToolItem(Icons.timer_outlined, '길이', duration),
           ToolItem(Icons.dashboard_outlined, '배치', sceneTemplate),
+          ToolItem(Icons.slow_motion_video, '등장', c.openEntrances, enabled: c.selectedScene != null && !isEmptyScene(c.selectedScene!)),
           ToolItem(Icons.image_outlined, '사진 교체', replacePhoto),
           ToolItem(Icons.open_with, '움직임', motion),
           ToolItem(Icons.crop, '채우기/맞춤', fitToggle),

@@ -8,6 +8,7 @@ import '../platform.dart';
 import '../theme.dart';
 import 'controller.dart';
 import 'export_sheet.dart';
+import 'entrance_panel.dart';
 import 'photo_tray.dart';
 import 'preview.dart';
 import 'timeline.dart';
@@ -52,7 +53,9 @@ class _EditorPageState extends State<EditorPage> with TickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     return PopScope(
+      canPop: c.entranceScene == null,
       onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && c.entranceScene != null) c.closeEntrances();
         if (didPop) _leave();
       },
       child: Scaffold(
@@ -91,25 +94,29 @@ class _EditorPageState extends State<EditorPage> with TickerProviderStateMixin {
                     child: Preview(c: c, onFillCell: tools.fillCells, onAddPhotos: tools.addPhotos, onAddMusic: tools.addMusic),
                   ),
                 ),
-                if (c.trayVisible) PhotoTray(c: c, onAdd: tools.addToTray),
+                if (c.trayVisible && c.entranceScene == null) PhotoTray(c: c, onAdd: tools.addToTray),
                 _PlayBar(c: c, vsync: this),
                 Expanded(
                   flex: 8,
                   child: Timeline(c: c, onAddPhotos: tools.addPhotos, onFillGap: tools.fillGap),
                 ),
-                // What can be done right now, in one line (like MV Pocket).
-                Container(
-                  width: double.infinity,
-                  color: panel,
-                  padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
-                  child: Text(
-                    c.hint,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12, color: Colors.white60),
+                if (c.entranceScene != null)
+                  EntrancePanel(c: c, vsync: this)
+                else ...[
+                  // What can be done right now, in one line (like MV Pocket).
+                  Container(
+                    width: double.infinity,
+                    color: panel,
+                    padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
+                    child: Text(
+                      c.hint,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12, color: Colors.white60),
+                    ),
                   ),
-                ),
-                ToolBar(tools: tools),
+                  ToolBar(tools: tools),
+                ],
               ],
             ),
             if (c.busy != null)
@@ -155,37 +162,55 @@ class _PlayBar extends StatelessWidget {
       child: Row(
         children: [
           const SizedBox(width: 16),
-          ValueListenableBuilder<int>(
-            valueListenable: c.playhead,
-            builder: (context, t, _) => Text.rich(
-              TextSpan(
-                children: [
+          Expanded(
+            child: ValueListenableBuilder<int>(
+              valueListenable: c.playhead,
+              builder: (context, t, _) => FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text.rich(
                   TextSpan(
-                    text: formatTime(t, tenths: true),
-                    style: const TextStyle(color: Colors.white),
+                    children: [
+                      TextSpan(
+                        text: formatTime(t, tenths: true),
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                      TextSpan(
+                        text: ' / ${formatTime(c.total)}',
+                        style: const TextStyle(color: Colors.white54),
+                      ),
+                    ],
                   ),
-                  TextSpan(
-                    text: ' / ${formatTime(c.total)}',
-                    style: const TextStyle(color: Colors.white54),
-                  ),
-                ],
+                  style: const TextStyle(fontSize: 13, fontFeatures: [FontFeature.tabularFigures()]),
+                ),
               ),
-              style: const TextStyle(fontSize: 13, fontFeatures: [FontFeature.tabularFigures()]),
             ),
           ),
-          const Spacer(),
           IconButton(iconSize: 34, onPressed: () => c.togglePlay(vsync), icon: Icon(c.playing ? Icons.pause_circle_filled : Icons.play_circle_fill)),
-          const Spacer(),
+          if (c.entranceScene == null)
+            IconButton(
+              tooltip: c.trayVisible ? '사진 줄 숨기기' : '사진 줄 보이기',
+              onPressed: c.toggleTray,
+              isSelected: c.trayVisible,
+              icon: Badge(
+                isLabelVisible: !c.trayVisible && c.tray.isNotEmpty,
+                label: Text('${c.tray.length}'),
+                child: const Icon(Icons.photo_library_outlined),
+              ),
+              selectedIcon: const Icon(Icons.photo_library),
+            ),
+          if (c.entranceScene == null) IconButton(tooltip: '전체 보기', onPressed: () => c.fitTimeline?.call(), icon: const Icon(Icons.fit_screen_outlined)),
           IconButton(
-            tooltip: c.trayVisible ? '사진 줄 숨기기' : '사진 줄 보이기',
-            onPressed: c.toggleTray,
-            isSelected: c.trayVisible,
-            icon: Badge(isLabelVisible: !c.trayVisible && c.tray.isNotEmpty, label: Text('${c.tray.length}'), child: const Icon(Icons.photo_library_outlined)),
-            selectedIcon: const Icon(Icons.photo_library),
+            tooltip: '처음으로',
+            onPressed: () => c.seek(c.entranceScene == null ? 0 : c.project.sceneStart(c.entranceScene!)),
+            icon: const Icon(Icons.skip_previous),
           ),
-          IconButton(tooltip: '전체 보기', onPressed: () => c.fitTimeline?.call(), icon: const Icon(Icons.fit_screen_outlined)),
-          IconButton(tooltip: '처음으로', onPressed: () => c.seek(0), icon: const Icon(Icons.skip_previous)),
-          IconButton(tooltip: '끝으로', onPressed: () => c.seek(c.total), icon: const Icon(Icons.skip_next)),
+          IconButton(
+            tooltip: '끝으로',
+            onPressed: () =>
+                c.seek(c.entranceTarget == null ? c.total : c.project.sceneStart(c.entranceScene!) + (c.entranceTarget!['duration_ms'] as int) - 1),
+            icon: const Icon(Icons.skip_next),
+          ),
           const SizedBox(width: 6),
         ],
       ),

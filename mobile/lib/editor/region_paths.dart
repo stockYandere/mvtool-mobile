@@ -46,3 +46,47 @@ class RegionOutline extends CustomPainter {
   @override
   bool shouldRepaint(RegionOutline old) => true;
 }
+
+/// Numbers remain visible in the editor even before their photos enter.
+class EntranceRegions extends CustomPainter {
+  EntranceRegions(this.scene, this.order, this.active);
+  final Json scene;
+  final List<int> order;
+  final int? active;
+  @override
+  void paint(Canvas canvas, Size size) {
+    RegionOutline(scene, active: active, showAll: true).paint(canvas, size);
+    final polygons = sceneRegions(scene);
+    final rects = sceneRects(scene);
+    for (final k in order) {
+      final r = rects[k];
+      final path = regionPath(polygons[k], size);
+      var point = Offset((r[0] + r[2] / 2) * size.width, (r[1] + r[3] / 2) * size.height);
+      if (!path.contains(point)) {
+        var found = false;
+        for (var y = 1; y < 10 && !found; y++) {
+          for (var x = 1; x < 10; x++) {
+            final candidate = Offset((r[0] + r[2] * x / 10) * size.width, (r[1] + r[3] * y / 10) * size.height);
+            if (path.contains(candidate)) {
+              point = candidate;
+              found = true;
+              break;
+            }
+          }
+        }
+      }
+      canvas.drawCircle(point, 14, Paint()..color = k == active ? const Color(0xFFFFD54F) : Colors.black87);
+      final text = TextPainter(
+        text: TextSpan(
+          text: '${k + 1}',
+          style: TextStyle(color: k == active ? Colors.black : Colors.white, fontSize: 14, fontWeight: FontWeight.bold),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      text.paint(canvas, point - Offset(text.width / 2, text.height / 2));
+    }
+  }
+
+  @override
+  bool shouldRepaint(EntranceRegions old) => true;
+}

@@ -153,6 +153,13 @@ class _PreviewState extends State<Preview> {
   Future<void> _tap(Offset pos) async {
     if (c.captionEdit) return;
     final n = _norm(pos);
+    if (c.entranceTarget != null) {
+      if (c.project.sceneAt(c.playhead.value) == c.entranceScene) {
+        final k = sceneCellAt(c.entranceTarget!, n.dx, n.dy);
+        if (k != null) await c.selectEntranceCell(k);
+      }
+      return;
+    }
     final r = (await c.engine.call('hit', {'t': c.playhead.value, 'x': n.dx, 'y': n.dy}))['result'] as Json;
     if (r['overlay'] != null) {
       c.select(Sel.overlay, overlay: r['overlay'] as int);
@@ -185,6 +192,7 @@ class _PreviewState extends State<Preview> {
   bool _inside(List<double>? r, Offset n) => r != null && n.dx >= r[0] && n.dx <= r[0] + r[2] && n.dy >= r[1] && n.dy <= r[1] + r[3];
 
   void _scaleStart(ScaleStartDetails d) {
+    if (c.entranceScene != null) return;
     final n = _norm(d.localFocalPoint);
     final o = c.selectedOverlay;
     if (c.captionEdit) {
@@ -304,7 +312,9 @@ class _PreviewState extends State<Preview> {
                       );
                     },
                   ),
-                  if (cellRect != null && !c.playing)
+                  if (c.entranceTarget != null && p.sceneAt(c.playhead.value) == c.entranceScene)
+                    IgnorePointer(child: CustomPaint(painter: EntranceRegions(c.entranceTarget!, c.entranceOrder, c.cell))),
+                  if (cellRect != null && !c.playing && c.entranceScene == null)
                     IgnorePointer(
                       child: CustomPaint(painter: RegionOutline(c.selectedScene!, active: c.cell)),
                     ),

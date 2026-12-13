@@ -298,7 +298,16 @@ impl Project {
         if local == 0 || self.scenes[i].duration_ms - local < MIN_SCENE_MS {
             return false;
         }
+        let fades: Vec<_> = (0..self.scenes[i].cells.len()).map(|k| self.scenes[i].entrance_fade_ms(k, self.settings.fps)).collect();
         self.scenes[i].duration_ms -= local;
+        for (k, cell) in self.scenes[i].cells.iter_mut().enumerate() {
+            if let Some(e) = &mut cell.entrance
+                && let Some(start) = &mut e.start_ms
+            {
+                *start = start.saturating_sub(local.min(i64::MAX as u64) as i64);
+                e.fade_ms = Some(fades[k]);
+            }
+        }
         true
     }
 
@@ -318,10 +327,24 @@ impl Project {
         if local < MIN_SCENE_MS || self.scenes[i].duration_ms - local < MIN_SCENE_MS {
             return None;
         }
+        let fades: Vec<_> = (0..self.scenes[i].cells.len()).map(|k| self.scenes[i].entrance_fade_ms(k, self.settings.fps)).collect();
         let mut second = self.scenes[i].clone();
         second.id = self.alloc_id();
         second.duration_ms = self.scenes[i].duration_ms - local;
         second.transition = Transition::default();
+        for (k, cell) in second.cells.iter_mut().enumerate() {
+            if let Some(e) = &mut cell.entrance
+                && let Some(start) = &mut e.start_ms
+            {
+                *start = start.saturating_sub(local.min(i64::MAX as u64) as i64);
+                e.fade_ms = Some(fades[k]);
+            }
+        }
+        for (k, cell) in self.scenes[i].cells.iter_mut().enumerate() {
+            if let Some(e) = &mut cell.entrance {
+                e.fade_ms = Some(fades[k]);
+            }
+        }
         self.scenes[i].duration_ms = local;
         self.scenes.insert(i + 1, second);
         Some(i + 1)

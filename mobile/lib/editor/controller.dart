@@ -121,6 +121,10 @@ class EditorController extends ChangeNotifier {
 
   void _fixSelection() {
     final n = project.scenes.length;
+    if (entranceScene != null && entranceScene! >= n) entranceScene = null;
+    if (entranceTarget != null) {
+      entranceRecording = (entranceTarget!['cells'] as List).any((c) => c['entrance'] != null && c['entrance']['start_ms'] == null);
+    }
     if (scene != null && scene! >= n) scene = n == 0 ? null : n - 1;
     if (sel == Sel.scene && scene == null) sel = Sel.none;
     if (scene != null && cell != null) cell = cell!.clamp(0, sceneRegions(project.scenes[scene!]).length - 1);
@@ -138,6 +142,13 @@ class EditorController extends ChangeNotifier {
   }
 
   void select(Sel what, {int? scene, int? cell, int? overlay, int? lyric}) {
+    if (entranceBusy && entranceScene != null) return;
+    if (entranceScene != null && (what != Sel.scene || (scene != null && scene != entranceScene))) {
+      pause();
+      entranceScene = null;
+      entranceRecording = false;
+      entrancePickingOrder = false;
+    }
     sel = what;
     if (scene != null) this.scene = scene;
     this.cell = cell;
@@ -150,6 +161,8 @@ class EditorController extends ChangeNotifier {
 
   /// Selects scenes [anchor] through [end] (inclusive, either order).
   void selectRange(int anchor, int end) {
+    if (entranceBusy) return;
+    if (entranceScene != null) closeEntrances();
     sel = Sel.range;
     _rangeAnchor = anchor;
     _rangeEnd = end;
@@ -167,6 +180,195 @@ class EditorController extends ChangeNotifier {
   Json? get selectedScene => sel == Sel.scene && scene != null && scene! < project.scenes.length ? project.scenes[scene!] : null;
   Json? get selectedOverlay => sel == Sel.overlay ? project.overlayById(overlay) : null;
 
+  // ---- region entrances ----
+
+  int? entranceScene;
+  bool entranceRecording = false;
+  bool entranceBusy = false;
+  bool entrancePickingOrder = false;
+  final entrancePicked = <int>[];
+  int entranceFadeMs = -1; // -1 = automatic duration-proportional fade.
+  bool entranceFadeAll = true;
+  String? entranceError;
+
+  Json? get entranceTarget => entranceScene != null && entranceScene! < project.scenes.length ? project.scenes[entranceScene!] : null;
+
+  List<int> get entranceOrder {
+    final cells = (entranceTarget?['cells'] as List?) ?? const [];
+    final order = [
+      for (var k = 0; k < cells.length; k++)
+        if (cells[k]['media'] != null) k,
+    ];
+    order.sort((a, b) {
+      final d = ((cells[a]['entrance_order'] as int?) ?? a).compareTo((cells[b]['entrance_order'] as int?) ?? b);
+      return d == 0 ? a.compareTo(b) : d;
+    });
+    return order;
+  }
+
+  int? get entranceNext => entranceOrder.where((k) {
+    final e = (entranceTarget!['cells'] as List)[k]['entrance'] as Json?;
+    return e != null && e['start_ms'] == null;
+  }).firstOrNull;
+
+  int? get entranceLocal {
+    final s = entranceTarget;
+    if (s == null) return null;
+    final local = playhead.value - project.sceneStart(entranceScene!);
+    return local >= 0 && local < (s['duration_ms'] as int) ? local : null;
+  }
+
+  void openEntrances() {
+    if (selectedScene == null || isEmptyScene(selectedScene!)) return;
+    pause();
+    entranceScene = scene;
+    entranceRecording = false;
+    entrancePickingOrder = false;
+    entrancePicked.clear();
+    entranceError = null;
+    cell = entranceOrder.firstOrNull;
+    seek(project.sceneStart(scene!));
+    notifyListeners();
+  }
+
+  void closeEntrances() {
+    if (entranceBusy) return;
+    pause();
+    entranceScene = null;
+    entranceRecording = false;
+    entrancePickingOrder = false;
+    entrancePicked.clear();
+    notifyListeners();
+  }
+
+  Future<void> _entranceEdit(Future<void> Function() edit) async {
+    if (entranceBusy || entranceTarget == null) return;
+    entranceBusy = true;
+    entranceError = null;
+    notifyListeners();
+    try {
+      await edit();
+    } on EngineError catch (e) {
+      entranceError = e.message;
+    } finally {
+      entranceBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Object? _entranceFade(Json? previous) => previous != null ? previous['fade_ms'] : (entranceFadeMs < 0 ? null : entranceFadeMs);
+
+  Future<void> startEntranceRecording() async {
+    pause();
+    await _entranceEdit(() async {
+      final s = copyJson(entranceTarget!);
+      for (final k in entranceOrder) {
+        final cells = s['cells'] as List;
+        final previous = cells[k]['entrance'] as Json?;
+        cells[k]['entrance'] = {'start_ms': null, 'fade_ms': _entranceFade(previous)};
+      }
+      await run('set_scene', {'index': entranceScene, 'scene': s});
+      entranceRecording = true;
+      entrancePickingOrder = false;
+      seek(project.sceneStart(entranceScene!));
+    });
+  }
+
+  Future<void> markNextEntrance() async {
+    final k = entranceNext;
+    final local = entranceLocal; // Capture the tap before awaiting the engine.
+    if (!entranceRecording || k == null || local == null) return;
+    await _entranceEdit(() async {
+      final previous = (entranceTarget!['cells'] as List)[k]['entrance'] as Json?;
+      await run('set_cell_entrance', {
+        'scene': entranceScene,
+        'cell': k,
+        'entrance': {'start_ms': local, 'fade_ms': _entranceFade(previous)},
+      });
+      cell = k;
+      if (entranceNext == null) entranceRecording = false;
+    });
+  }
+
+  Future<void> entranceHere() async {
+    final local = entranceLocal;
+    final k = cell;
+    if (local == null || k == null) return;
+    await _setEntranceTime(k, local);
+  }
+
+  Future<void> nudgeEntrance(int delta) async {
+    final k = cell;
+    if (k == null || entranceTarget == null) return;
+    final e = (entranceTarget!['cells'] as List)[k]['entrance'] as Json?;
+    final start = e?['start_ms'] as int?;
+    if (start == null) return;
+    final local = (start + delta).clamp(0, (entranceTarget!['duration_ms'] as int) - 1);
+    await _setEntranceTime(k, local);
+  }
+
+  Future<void> _setEntranceTime(int k, int local) => _entranceEdit(() async {
+    final previous = (entranceTarget!['cells'] as List)[k]['entrance'] as Json?;
+    await run('set_cell_entrance', {
+      'scene': entranceScene,
+      'cell': k,
+      'entrance': {'start_ms': local, 'fade_ms': _entranceFade(previous)},
+    });
+  });
+
+  Future<void> changeEntranceFade(int ms) => _entranceEdit(() async {
+    entranceFadeMs = ms;
+    final s = copyJson(entranceTarget!);
+    for (final k in entranceOrder) {
+      if (!entranceFadeAll && k != cell) continue;
+      final cells = s['cells'] as List;
+      final previous = cells[k]['entrance'] as Json?;
+      if (previous != null || !entranceFadeAll) cells[k]['entrance'] = {...?previous, if (previous == null) 'start_ms': 0, 'fade_ms': ms < 0 ? null : ms};
+    }
+    await run('set_scene', {'index': entranceScene, 'scene': s});
+  });
+
+  Future<void> clearEntrances() async {
+    pause();
+    await _entranceEdit(() async {
+      final s = copyJson(entranceTarget!);
+      for (final c in s['cells'] as List) {
+        c['entrance'] = null;
+      }
+      await run('set_scene', {'index': entranceScene, 'scene': s});
+      entranceRecording = false;
+      entrancePickingOrder = false;
+      entrancePicked.clear();
+    });
+  }
+
+  void pickEntranceOrder() {
+    pause();
+    entrancePickingOrder = !entrancePickingOrder;
+    entrancePicked.clear();
+    notifyListeners();
+  }
+
+  Future<void> selectEntranceCell(int k) async {
+    if (entranceTarget == null || !entranceOrder.contains(k) || entranceBusy) return;
+    cell = k;
+    if (entrancePickingOrder) {
+      if (!entrancePicked.contains(k)) entrancePicked.add(k);
+      if (entrancePicked.length == entranceOrder.length) {
+        await _entranceEdit(() async {
+          final s = copyJson(entranceTarget!);
+          for (var rank = 0; rank < entrancePicked.length; rank++) {
+            (s['cells'] as List)[entrancePicked[rank]]['entrance_order'] = rank;
+          }
+          await run('set_scene', {'index': entranceScene, 'scene': s});
+          entrancePickingOrder = false;
+          entrancePicked.clear();
+        });
+      }
+    }
+    notifyListeners();
+  }
+
   // ---- playback ----
 
   void seek(int ms) {
@@ -178,12 +380,25 @@ class EditorController extends ChangeNotifier {
 
   void play(TickerProvider vsync) {
     if (total == 0) return;
+    if (entranceScene != null) {
+      final start = project.sceneStart(entranceScene!);
+      final end = start + (entranceTarget!['duration_ms'] as int);
+      if (playhead.value < start || playhead.value >= end - 1) playhead.value = start;
+    }
     if (playhead.value >= total - 50) playhead.value = 0;
     playing = true;
     _playFrom = playhead.value;
     _ticker?.dispose();
     _ticker = vsync.createTicker((elapsed) {
       final t = _playFrom + elapsed.inMilliseconds;
+      if (entranceTarget != null) {
+        final end = project.sceneStart(entranceScene!) + (entranceTarget!['duration_ms'] as int);
+        if (t >= end) {
+          playhead.value = end - 1;
+          pause();
+          return;
+        }
+      }
       if (t >= total) {
         playhead.value = total;
         pause();

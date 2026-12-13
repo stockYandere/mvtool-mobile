@@ -85,7 +85,14 @@ impl Project {
         for (&(s, k), &id) in slots.iter().zip(order) {
             let cell = &mut self.scenes[s].cells[k];
             if cell.media != Some(id) {
-                *cell = crate::Cell { media: Some(id), fit: cell.fit, motion: cell.motion, ..crate::Cell::default() };
+                *cell = crate::Cell {
+                    media: Some(id),
+                    fit: cell.fit,
+                    motion: cell.motion,
+                    entrance: cell.entrance,
+                    entrance_order: cell.entrance_order,
+                    ..crate::Cell::default()
+                };
             }
         }
         true

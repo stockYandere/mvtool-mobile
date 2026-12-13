@@ -248,11 +248,38 @@ impl Motion {
     }
 }
 
+/// Per-region entrance, measured from the start of its scene. A missing start
+/// is a recorded sequence slot still waiting for its tap. Negative starts keep
+/// an in-progress fade continuous after trimming/splitting the scene.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CellEntrance {
+    pub start_ms: Option<i64>,
+    /// None adapts to photo duration and the next entrance; Some is an override.
+    pub fade_ms: Option<u64>,
+}
+
+impl CellEntrance {
+    pub fn opacity(self, local_ms: u64, fade_ms: u64) -> f32 {
+        let Some(start) = self.start_ms else { return 0.0 };
+        let elapsed = i128::from(local_ms) - i128::from(start);
+        if elapsed < 0 {
+            0.0
+        } else if fade_ms == 0 {
+            1.0
+        } else {
+            (elapsed as f64 / fade_ms as f64).clamp(0.0, 1.0) as f32
+        }
+    }
+}
+
 /// One picture placed in one cell of a frame template.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Cell {
     pub media: Option<MediaId>,
+    /// None preserves instant visibility for existing projects.
+    pub entrance: Option<CellEntrance>,
+    pub entrance_order: u32,
     pub fit: Fit,
     /// Extra zoom on top of the fit, 1.0 = none.
     pub zoom: f32,
@@ -271,6 +298,8 @@ impl Default for Cell {
     fn default() -> Self {
         Cell {
             media: None,
+            entrance: None,
+            entrance_order: 0,
             fit: Fit::Cover,
             zoom: 1.0,
             pan_x: 0.0,
@@ -568,5 +597,53 @@ impl Project {
 
     pub fn scene_index(&self, id: SceneId) -> Option<usize> {
         self.scenes.iter().position(|s| s.id == id)
+    }
+}
+
+#[cfg(test)]
+mod entrance_tests {
+    use super::*;
+    use crate::Template;
+
+    fn project() -> Project {
+        let mut p = Project::new(90, 160);
+        let id = p.add_media("photo", "/photo.png", MediaKind::Image, None);
+        p.insert_images(0, &[id, id, id], Template::Columns3);
+        p.scenes[0].duration_ms = 6000;
+        p
+    }
+
+    #[test]
+    fn proportional_fades_follow_duration_and_next_entrance() {
+        let mut p = project();
+        for (k, start) in [0, 1000, 3000].into_iter().enumerate() {
+            p.scenes[0].cells[k].entrance = Some(CellEntrance { start_ms: Some(start), fade_ms: None });
+        }
+        assert_eq!(p.scenes[0].entrance_fade_ms(0, 30), 500); // Next starts in 1s.
+        assert_eq!(p.scenes[0].entrance_fade_ms(1, 30), 750); // 15% of 5s.
+        assert_eq!(p.scenes[0].entrance_fade_ms(2, 30), 450); // 15% of 3s.
+        p.scenes[0].duration_ms = 10000;
+        assert_eq!(p.scenes[0].entrance_fade_ms(2, 30), 1000); // Maximum 1s.
+        p.scenes[0].cells[2].entrance.as_mut().unwrap().start_ms = Some(9990);
+        assert_eq!(p.scenes[0].entrance_fade_ms(2, 30), 10); // Fits a tiny remaining span.
+        p.scenes[0].cells[2].entrance.as_mut().unwrap().start_ms = Some(1000);
+        assert_eq!(p.scenes[0].entrance_fade_ms(1, 30), 1000); // Simultaneous starts do not force a zero fade.
+    }
+
+    #[test]
+    fn entrances_roundtrip_and_continue_across_a_timeline_cut() {
+        let mut p = project();
+        p.scenes[0].cells[0].entrance = Some(CellEntrance { start_ms: Some(1000), fade_ms: None });
+        let fade = p.scenes[0].entrance_fade_ms(0, 30);
+        let before = p.scenes[0].cells[0].entrance.unwrap().opacity(1200, fade);
+        p.split_at(1200).unwrap();
+        let e = p.scenes[1].cells[0].entrance.unwrap();
+        assert_eq!(e.start_ms, Some(-200));
+        assert_eq!(e.opacity(0, p.scenes[1].entrance_fade_ms(0, 30)), before);
+        assert_eq!(crate::io::from_json(&crate::io::to_json(&p)).unwrap(), p);
+        let mut old = serde_json::to_value(Cell::default()).unwrap();
+        old.as_object_mut().unwrap().remove("entrance");
+        old.as_object_mut().unwrap().remove("entrance_order");
+        assert_eq!(serde_json::from_value::<Cell>(old).unwrap().entrance, None);
     }
 }

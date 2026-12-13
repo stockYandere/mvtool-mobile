@@ -387,6 +387,10 @@ impl Renderer {
         let m = local_ms as f32 / scene.duration_ms.max(1) as f32;
         for (ci, rect) in Self::cell_rects(project, scene, w, h).into_iter().enumerate() {
             let Some(cell) = scene.cells.get(ci) else { continue };
+            let opacity = cell.entrance.map_or(1.0, |e| e.opacity(local_ms, scene.entrance_fade_ms(ci, project.settings.fps)));
+            if opacity <= 0.0 {
+                continue;
+            }
             let Some(img) = cell.media.and_then(|id| images.image(id)) else { continue };
             let motion = cell.motion.resolve(scene_index, ci);
             let region = scene.regions.get(ci);
@@ -411,7 +415,7 @@ impl Renderer {
                 _ => FilterQuality::Bilinear,
             };
             let transform = cell_transform(&pl, cell.rotate, img.width() as f32, img.height() as f32).post_translate(dx, dy);
-            let pattern = Pattern::new(img.as_ref().as_ref(), SpreadMode::Pad, filter, 1.0, transform);
+            let pattern = Pattern::new(img.as_ref().as_ref(), SpreadMode::Pad, filter, opacity, transform);
             let paint = Paint { shader: pattern, anti_alias: false, ..Paint::default() };
             // Pad samples the edge pixels outside the image. Limit painting to
             // the image bounds as well as the cell so Contain leaves real gaps.
@@ -589,6 +593,38 @@ mod tests {
         assert_eq!(bounce(&p, 0, 0.1).0, 0.0);
         let mid = bounce(&p, 470, 0.1);
         assert!(mid.0 > 0.09 && mid.2 > 1.0, "{mid:?}");
+    }
+
+    #[test]
+    fn regions_fade_in_independently_and_stay_visible_in_preview_and_export() {
+        use mv_core::CellEntrance;
+        let mut p = Project::new(90, 160);
+        p.settings.default_motion = Motion::None;
+        let ids: Vec<_> = (0..3).map(|k| p.add_media(&k.to_string(), &format!("/{k}.png"), MediaKind::Image, None)).collect();
+        p.insert_images(0, &ids, Template::Columns3);
+        p.scenes[0].duration_ms = 6000;
+        for (k, start) in [0, 1000, 3000].into_iter().enumerate() {
+            p.scenes[0].cells[k].entrance = Some(CellEntrance { start_ms: Some(start), fade_ms: None });
+        }
+        let cache = ImageCache::new(160);
+        cache.insert(ids[0], solid(9, 16, (255, 0, 0)));
+        cache.insert(ids[1], solid(9, 16, (0, 255, 0)));
+        cache.insert(ids[2], solid(9, 16, (0, 0, 255)));
+        let renderer = Renderer::new();
+        for quality in [Quality::Fast, Quality::High] {
+            let f = renderer.frame(&p, &cache, 250, 90, 160, quality);
+            let red = px(&f, 15, 80).0;
+            assert!((126..=129).contains(&red));
+            assert_eq!(px(&f, 45, 80), (0, 0, 0));
+            assert_eq!(px(&f, 75, 80), (0, 0, 0));
+            let f = renderer.frame(&p, &cache, 4000, 90, 160, quality);
+            assert_eq!(px(&f, 15, 80), (255, 0, 0));
+            assert_eq!(px(&f, 45, 80), (0, 255, 0));
+            assert_eq!(px(&f, 75, 80), (0, 0, 255));
+        }
+        p.scenes[0].cells[2].entrance.as_mut().unwrap().start_ms = None;
+        let f = renderer.frame(&p, &cache, 5000, 90, 160, Quality::High);
+        assert_eq!(px(&f, 75, 80), (0, 0, 0));
     }
 
     #[test]

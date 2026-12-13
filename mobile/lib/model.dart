@@ -99,6 +99,25 @@ String formatTime(int ms, {bool tenths = false}) {
 
 String formatSeconds(int ms) => '${(ms / 1000).toStringAsFixed(1)}초';
 
+/// Display the exact automatic fade policy used by the native renderer.
+int entranceFadeMs(Json scene, int cell, int fps) {
+  final cells = scene['cells'] as List;
+  final e = cells[cell]['entrance'] as Json?;
+  if (e == null) return 0;
+  if (e['fade_ms'] != null) return e['fade_ms'] as int;
+  final start = e['start_ms'] as int?;
+  if (start == null) return 0;
+  final remaining = math.max(0, (scene['duration_ms'] as int) - start);
+  final frame = math.max(1, 1000 ~/ math.max(1, fps));
+  var fade = math.min(remaining, (remaining * .15).round().clamp(frame, 1000));
+  final next = [
+    for (final c in cells)
+      if (c['media'] != null && c['entrance']?['start_ms'] != null && (c['entrance']['start_ms'] as int) > start) c['entrance']['start_ms'] as int,
+  ]..sort();
+  if (next.isNotEmpty) fade = math.min(fade, math.max(1, (next.first - start) ~/ 2));
+  return fade;
+}
+
 /// A slot with no photo (left by a removed photo or a lyric line not filled yet).
 bool isEmptyScene(Json scene) => ((scene['cells'] as List?) ?? const []).every((c) => (c as Json)['media'] == null);
 
