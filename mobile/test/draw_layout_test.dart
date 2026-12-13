@@ -111,6 +111,56 @@ void main() {
     expect(sceneCellAt(scene, -0.1, 0.5), isNull);
   });
 
+  testWidgets('outside drags attach to frame and existing divider without losing the curve', (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final dir = Directory.systemTemp.createTempSync('mvtool-snap-test');
+    final engine = DrawingEngine(project());
+    final c = EditorController(engine, dir, engine.project);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: DrawLayoutPage(c: c, scene: 0),
+      ),
+    );
+    await tester.pump();
+    final rect = tester.getRect(find.byKey(const ValueKey('draw-layout-canvas')));
+    final gesture = await tester.startGesture(Offset(rect.left - 12, rect.center.dy));
+    for (final point in [
+      Offset(rect.left + rect.width * .2, rect.top + rect.height * .4),
+      Offset(rect.center.dx, rect.top + rect.height * .7),
+      Offset(rect.right - 10, rect.center.dy),
+      Offset(rect.right + 12, rect.center.dy),
+    ]) {
+      await gesture.moveTo(point);
+      await tester.pump();
+    }
+    await gesture.up();
+    await tester.pump();
+    final stroke = engine.requests.single['stroke'] as List;
+    expect(stroke.first['x'], 0);
+    expect(stroke.last['x'], 1);
+    expect(stroke.length, greaterThan(2));
+    expect(stroke.any((p) => (p['y'] as num) > .6), isTrue);
+    // The fake engine split vertically: the active left cell now ends at x=.5.
+    final next = await tester.startGesture(Offset(rect.center.dx + 10, rect.top + rect.height * .3));
+    await next.moveTo(Offset(rect.left + rect.width * .3, rect.top + rect.height * .4));
+    await tester.pump();
+    await next.moveTo(Offset(rect.left + 8, rect.top + rect.height * .7));
+    await tester.pump();
+    await next.up();
+    await tester.pump();
+    final snapped = engine.requests.last['stroke'] as List;
+    expect(snapped.first['x'], .5);
+    expect(snapped.last['x'], 0);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await c.save();
+    dir.deleteSync(recursive: true);
+  });
+
   testWidgets('draw straight, reselect and split again, undo/redo, then send a curve', (tester) async {
     tester.view.physicalSize = const Size(360, 800);
     tester.view.devicePixelRatio = 1;

@@ -216,7 +216,7 @@ pub fn split_region(region: &[Point], stroke: &[Point]) -> Result<(Region, Regio
 
 impl Scene {
     pub fn init_region_fill(&mut self) {
-        if self.regions.is_empty() || self.region_fill_initialized {
+        if (self.regions.is_empty() && self.template.cell_count() == 1) || self.region_fill_initialized {
             return;
         }
         for cell in &mut self.cells {

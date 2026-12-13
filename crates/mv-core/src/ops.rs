@@ -95,7 +95,7 @@ impl Project {
     }
 
     pub fn new_scene(&mut self, template: Template, cells: Vec<Cell>) -> Scene {
-        Scene {
+        let mut scene = Scene {
             id: self.alloc_id(),
             duration_ms: self.settings.default_scene_ms.max(MIN_SCENE_MS),
             template,
@@ -105,7 +105,9 @@ impl Project {
             cells,
             transition: self.settings.default_transition,
             look: None,
-        }
+        };
+        scene.init_region_fill();
+        scene
     }
 
     /// Inserts pictures at `at`, filling `template` cells in order, one scene per group.
@@ -344,6 +346,8 @@ impl Project {
         let filled: Vec<Cell> = scene.cells.drain(..).filter(|c| c.media.is_some()).collect();
         let mut groups = filled.chunks(per).map(<[Cell]>::to_vec);
         scene.cells = groups.next().unwrap_or_default();
+        scene.region_fill_initialized = false;
+        scene.init_region_fill();
         let (duration, transition) = (scene.duration_ms, scene.transition);
         let extra: Vec<Vec<Cell>> = groups.collect();
         for (offset, cells) in extra.into_iter().enumerate() {
@@ -371,6 +375,9 @@ impl Project {
                 cell.pan_x = 0.0;
                 cell.pan_y = 0.0;
                 cell.zoom = 1.0;
+                if self.scenes[index].cell_count() > 1 {
+                    cell.fit = Fit::Cover;
+                }
                 self.scenes[index].cells[slot] = cell;
                 moved += 1;
             }
@@ -398,7 +405,7 @@ impl Project {
             None => Cell {
                 media: Some(media),
                 motion,
-                fit: if scene.regions.is_empty() { self.settings.default_fit.unwrap_or_default() } else { Fit::Cover },
+                fit: if scene.cell_count() == 1 { self.settings.default_fit.unwrap_or_default() } else { Fit::Cover },
                 ..Cell::default()
             },
         };

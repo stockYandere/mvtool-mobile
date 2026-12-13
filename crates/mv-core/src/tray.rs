@@ -71,7 +71,7 @@ impl Project {
         if scene.cells.len() <= cell {
             scene.cells.resize_with(cell + 1, Cell::default);
         }
-        if !scene.regions.is_empty() {
+        if scene.cell_count() > 1 {
             fresh.fit = crate::Fit::Cover;
         }
         scene.cells[cell] = fresh;

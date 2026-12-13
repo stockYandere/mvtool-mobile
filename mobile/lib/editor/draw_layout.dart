@@ -36,8 +36,10 @@ class _DrawLayoutPageState extends State<DrawLayoutPage> {
   int undos = 0, redos = 0;
   String? error;
   Size frameSize = Size.zero;
+  Offset frameOrigin = Offset.zero;
   ui.Image? frame;
   final stroke = <Offset>[];
+  bool strokeExited = false;
 
   @override
   void initState() {
@@ -86,10 +88,38 @@ class _DrawLayoutPageState extends State<DrawLayoutPage> {
   }
 
   Offset _norm(Offset p) => Offset(p.dx / frameSize.width, p.dy / frameSize.height);
+  Offset _pointer(Offset p) => _norm(p - frameOrigin);
+
+  // Measure attraction in screen pixels so it feels the same on any aspect ratio.
+  Offset _snap(Offset p) {
+    final polygon = sceneRegions(scene)[active];
+    final q = Offset(p.dx * frameSize.width, p.dy * frameSize.height);
+    var nearest = q;
+    var distance = double.infinity;
+    for (var i = 0; i < polygon.length; i++) {
+      final a = Offset(polygon[i][0] * frameSize.width, polygon[i][1] * frameSize.height);
+      final b = Offset(polygon[(i + 1) % polygon.length][0] * frameSize.width, polygon[(i + 1) % polygon.length][1] * frameSize.height);
+      final edge = b - a;
+      final t = edge.distanceSquared == 0 ? 0.0 : (((q - a).dx * edge.dx + (q - a).dy * edge.dy) / edge.distanceSquared).clamp(0.0, 1.0);
+      final candidate = a + edge * t;
+      final d = (q - candidate).distance;
+      if (d < distance) {
+        nearest = candidate;
+        distance = d;
+      }
+    }
+    return distance <= 28 || !regionPath(polygon, frameSize).contains(q) ? _norm(nearest) : p;
+  }
+
+  List<Offset> get _guidedStroke {
+    final points = List<Offset>.of(stroke);
+    if (points.isNotEmpty) points[points.length - 1] = _snap(points.last);
+    return points;
+  }
 
   void _photoStart(ScaleStartDetails d) {
     if (busy) return;
-    final n = _norm(d.localFocalPoint);
+    final n = _pointer(d.localFocalPoint);
     final k = sceneCellAt(scene, n.dx, n.dy);
     if (k == null) return;
     setState(() {
@@ -156,15 +186,20 @@ class _DrawLayoutPageState extends State<DrawLayoutPage> {
     if (busy) return;
     setState(() {
       error = null;
+      strokeExited = false;
       stroke
         ..clear()
-        ..add(_norm(d.localPosition));
+        ..add(_snap(_pointer(d.localPosition)));
     });
   }
 
   void _move(DragUpdateDetails d) {
-    if (busy || stroke.isEmpty) return;
-    final p = _norm(d.localPosition);
+    if (busy || stroke.isEmpty || strokeExited) return;
+    final raw = _pointer(d.localPosition);
+    final inside = regionPath(sceneRegions(scene)[active], frameSize).contains(Offset(raw.dx * frameSize.width, raw.dy * frameSize.height));
+    if (!inside && stroke.length == 1) return;
+    final p = inside ? raw : _snap(raw);
+    strokeExited = !inside;
     if (((p - stroke.last).dx * frameSize.width).abs() + ((p - stroke.last).dy * frameSize.height).abs() < 3) return;
     setState(() {
       if (!curved && stroke.length > 1) stroke.removeLast();
@@ -185,7 +220,7 @@ class _DrawLayoutPageState extends State<DrawLayoutPage> {
       setState(stroke.clear);
       return;
     }
-    final points = List<Offset>.of(stroke);
+    final points = _guidedStroke;
     if ((points.last - points.first).distance < 0.015) {
       setState(() {
         stroke.clear();
@@ -280,64 +315,67 @@ class _DrawLayoutPageState extends State<DrawLayoutPage> {
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 child: Text(
-                  photoMode ? '${active + 1}번 영역 · 사진을 끌어 이동 · 두 손가락으로 확대' : '${active + 1}번 영역 · ${curved ? '그린 곡선대로 분할' : '직선·대각선으로 보정'} · 끝은 가장자리까지 자동 연장',
+                  photoMode ? '${active + 1}번 영역 · 사진을 끌어 이동 · 두 손가락으로 확대' : '${active + 1}번 영역 · ${curved ? '그린 곡선대로 분할' : '직선·대각선으로 보정'} · 가장자리·분할선에 자석 맞춤',
                   style: const TextStyle(fontSize: 12),
                 ),
               ),
               Expanded(
-                child: Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: AspectRatio(
-                      aspectRatio: c.project.width / c.project.height,
-                      child: LayoutBuilder(
-                        builder: (context, box) {
-                          if (frameSize != box.biggest) {
-                            frameSize = box.biggest;
-                            WidgetsBinding.instance.addPostFrameCallback((_) {
-                              if (mounted) _render();
-                            });
-                          }
-                          return GestureDetector(
-                            key: const ValueKey('draw-layout-canvas'),
-                            behavior: HitTestBehavior.opaque,
-                            dragStartBehavior: DragStartBehavior.down,
-                            onTapUp: busy
-                                ? null
-                                : (d) {
-                                    final n = _norm(d.localPosition);
-                                    final k = sceneCellAt(scene, n.dx, n.dy);
-                                    if (k != null) {
-                                      setState(() {
-                                        active = k;
-                                        error = null;
-                                      });
-                                      c.select(Sel.scene, scene: widget.scene, cell: k);
-                                    }
-                                  },
-                            onPanStart: photoMode ? null : _start,
-                            onPanUpdate: photoMode ? null : _move,
-                            onPanEnd: photoMode ? null : _end,
-                            onPanCancel: photoMode ? null : () => setState(stroke.clear),
-                            onScaleStart: photoMode ? _photoStart : null,
-                            onScaleUpdate: photoMode ? _photoMove : null,
-                            onScaleEnd: photoMode ? _photoEnd : null,
-                            child: ClipRect(
-                              child: Stack(
-                                fit: StackFit.expand,
-                                children: [
-                                  const ColoredBox(color: Colors.black),
-                                  if (frame != null) RawImage(image: frame, fit: BoxFit.fill),
-                                  CustomPaint(painter: RegionOutline(scene, active: active, showAll: true)),
-                                  CustomPaint(painter: _StrokePainter(List.of(stroke))),
-                                ],
-                              ),
+                child: LayoutBuilder(
+                  builder: (context, box) {
+                    final ratio = c.project.width / c.project.height;
+                    final w = math.min(box.maxWidth - 32, (box.maxHeight - 32) * ratio);
+                    final size = Size(w, w / ratio);
+                    frameOrigin = Offset((box.maxWidth - size.width) / 2, (box.maxHeight - size.height) / 2);
+                    if (frameSize != size) {
+                      frameSize = size;
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) _render();
+                      });
+                    }
+                    return GestureDetector(
+                      key: const ValueKey('draw-layout-surface'),
+                      behavior: HitTestBehavior.opaque,
+                      dragStartBehavior: DragStartBehavior.down,
+                      onTapUp: busy
+                          ? null
+                          : (d) {
+                              final n = _pointer(d.localPosition);
+                              final k = sceneCellAt(scene, n.dx, n.dy);
+                              if (k != null) {
+                                setState(() {
+                                  active = k;
+                                  error = null;
+                                });
+                                c.select(Sel.scene, scene: widget.scene, cell: k);
+                              }
+                            },
+                      onPanStart: photoMode ? null : _start,
+                      onPanUpdate: photoMode ? null : _move,
+                      onPanEnd: photoMode ? null : _end,
+                      onPanCancel: photoMode ? null : () => setState(stroke.clear),
+                      onScaleStart: photoMode ? _photoStart : null,
+                      onScaleUpdate: photoMode ? _photoMove : null,
+                      onScaleEnd: photoMode ? _photoEnd : null,
+                      child: Center(
+                        child: SizedBox(
+                          key: const ValueKey('draw-layout-canvas'),
+                          width: size.width,
+                          height: size.height,
+                          child: ClipRect(
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                const ColoredBox(color: Colors.black),
+                                if (frame != null) RawImage(image: frame, fit: BoxFit.fill),
+                                CustomPaint(painter: RegionOutline(scene, active: active, showAll: true)),
+                                CustomPaint(painter: _StrokePainter(_guidedStroke)),
+                              ],
                             ),
-                          );
-                        },
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
+                    );
+                  },
                 ),
               ),
               SizedBox(
@@ -345,7 +383,7 @@ class _DrawLayoutPageState extends State<DrawLayoutPage> {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Text(
-                    error ?? '각 도형은 사진으로 꽉 채워져요. 사진 조정에서 위치·확대를 바꾸세요. 완료 후 영역을 눌러 사진을 바꿀 수 있어요.',
+                    error ?? '사진 바깥에서 시작해도 가장자리에 붙어요. 각 도형은 사진으로 꽉 채워져요. 사진 조정에서 위치·확대를 바꾸세요. 완료 후 영역을 눌러 사진을 바꿀 수 있어요.',
                     style: TextStyle(fontSize: 12, color: error == null ? Colors.white70 : Colors.orange),
                   ),
                 ),
@@ -363,6 +401,11 @@ class _StrokePainter extends CustomPainter {
   final List<Offset> points;
   @override
   void paint(Canvas canvas, Size size) {
+    if (points.isEmpty) return;
+    final marker = Paint()..color = Colors.cyanAccent;
+    for (final p in [points.first, if (points.length > 1) points.last]) {
+      canvas.drawCircle(Offset(p.dx * size.width, p.dy * size.height), 5, marker);
+    }
     if (points.length < 2) return;
     final path = Path()..moveTo(points.first.dx * size.width, points.first.dy * size.height);
     for (final p in points.skip(1)) {

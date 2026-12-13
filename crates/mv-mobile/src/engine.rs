@@ -75,6 +75,9 @@ fn init_photo_framing(p: &mut Project) {
     p.settings.default_fit = Some(Fit::Contain);
     p.settings.default_motion = Motion::None;
     p.settings.background = Rgba::BLACK;
+    for scene in &mut p.scenes {
+        scene.region_fill_initialized = false;
+    }
     for cell in p.scenes.iter_mut().flat_map(|s| &mut s.cells) {
         cell.fit = Fit::Contain;
         cell.zoom = 1.0;
@@ -955,20 +958,45 @@ mod tests {
         assert_eq!(p.total_ms(), duration);
         assert_eq!(p.settings.background, mv_core::Rgba::BLACK);
         for cell in p.scenes.iter().flat_map(|s| &s.cells) {
-            assert_eq!(cell.fit, Fit::Contain);
+            assert_eq!(cell.fit, Fit::Cover);
             assert_eq!(cell.zoom, 1.0);
             assert_eq!(cell.pan_y, 0.0);
             assert_eq!(cell.motion, Motion::None);
         }
         p.insert_images(p.scenes.len(), &[id], Template::Single);
         p.place_photo(0, 0, id);
-        assert!(p.scenes.iter().flat_map(|s| &s.cells).all(|c| c.fit == Fit::Contain));
+        assert!(p.scenes[0].cells.iter().all(|c| c.fit == Fit::Cover));
+        assert_eq!(p.scenes.last().unwrap().cells[0].fit, Fit::Contain);
         // An explicit per-photo change survives save/reopen after migration.
         p.scenes[0].cells[0].fit = Fit::Cover;
         p.scenes[0].cells[0].zoom = 1.5;
         e.replace(serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap());
         assert_eq!(e.project().scenes[0].cells[0].fit, Fit::Cover);
         assert_eq!(e.project().scenes[0].cells[0].zoom, 1.5);
+    }
+
+    #[test]
+    fn saved_preset_splits_upgrade_once_without_changing_single_photo_framing() {
+        use mv_core::Fit;
+        let mut p = Project::new(90, 160);
+        p.settings.default_fit = Some(Fit::Contain);
+        let id = p.add_media("a", "/a.png", MediaKind::Image, None);
+        p.insert_images(0, &[id, id], Template::Rows2);
+        p.insert_images(1, &[id], Template::Single);
+        p.scenes[0].region_fill_initialized = false;
+        for c in &mut p.scenes[0].cells {
+            c.fit = Fit::Contain;
+        }
+        let e = Engine::default();
+        e.replace(p);
+        let mut p = (*e.project()).clone();
+        assert!(p.scenes[0].cells.iter().all(|c| c.fit == Fit::Cover));
+        assert_eq!(p.scenes[1].cells[0].fit, Fit::Contain);
+        p.scenes[0].cells[0].fit = Fit::Contain;
+        p.scenes[0].cells[0].zoom = 1.25;
+        e.replace(serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap());
+        assert_eq!(e.project().scenes[0].cells[0].fit, Fit::Contain);
+        assert_eq!(e.project().scenes[0].cells[0].zoom, 1.25);
     }
 
     #[test]

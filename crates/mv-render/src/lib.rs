@@ -592,6 +592,33 @@ mod tests {
     }
 
     #[test]
+    fn preset_split_fills_portraits_after_template_change_and_next_photo() {
+        let mut p = Project::new(90, 160);
+        p.settings.default_fit = Some(Fit::Contain);
+        p.settings.default_motion = Motion::None;
+        let a = p.add_media("a", "a", MediaKind::Image, None);
+        let b = p.add_media("b", "b", MediaKind::Image, None);
+        p.insert_images(0, &[a, b], Template::Single);
+        p.set_template(0, Template::Rows2);
+        p.fill_from_next(0);
+        let cache = ImageCache::new(160);
+        cache.insert(a, solid(9, 16, (255, 0, 0)));
+        cache.insert(b, solid(9, 16, (0, 0, 255)));
+        let f = Renderer::new().frame(&p, &cache, 1000, 90, 160, Quality::High);
+        for y in 1..159 {
+            for x in 1..89 {
+                assert_eq!(px(&f, x, y), if y < 80 { (255, 0, 0) } else { (0, 0, 255) });
+            }
+        }
+        // Gallery/tray insertion into a split also overrides whole-photo defaults.
+        p.place_photo(0, 0, b);
+        assert_eq!(p.scenes[0].cells[0].fit, Fit::Cover);
+        p.scenes[0].cells[1] = Cell::default();
+        p.set_cell_media(0, 1, a);
+        assert_eq!(p.scenes[0].cells[1].fit, Fit::Cover);
+    }
+
+    #[test]
     fn drawn_regions_clip_photos_and_fit_whole_pictures() {
         use mv_core::Point;
         let mut p = Project::new(160, 90);
