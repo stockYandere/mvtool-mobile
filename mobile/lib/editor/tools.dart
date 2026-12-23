@@ -314,12 +314,11 @@ class Tools {
   }
 
   Future<void> transitionsAll() async {
-    final first = c.project.scenes.length > 1 ? c.project.scenes[1]['transition'] as Json : c.project.settings['default_transition'] as Json;
-    final t = await pickTransition(context, first, '모든 장면 전환');
-    if (t == null) return;
-    await _run('set_all_transitions', {'transition': t});
-    final s = copyJson(c.project.settings)..['default_transition'] = t;
-    await _run('set_settings', {'settings': s, 'history': false});
+    if (c.project.scenes.length < 2) return;
+    if (c.playing) c.pause();
+    final first = c.project.scenes[1]['transition'] as Json;
+    final t = await pickTransition(context, first, '모든 장면과 새 사진의 전환', applyLabel: '전체 적용');
+    if (t != null) await _run('set_all_transitions', {'transition': t});
   }
 
   Future<void> lookAll() => editLook(context, c, null);
@@ -510,10 +509,20 @@ class Tools {
   });
 
   Future<void> sceneTransition() async {
-    final s = c.selectedScene;
-    if (s == null) return;
-    final t = await pickTransition(context, s['transition'] as Json, '이 장면으로 넘어올 때');
-    if (t != null) await _editScene((s) => s['transition'] = t);
+    final i = _scene;
+    if (i != null) await _transitionAt(i);
+  }
+
+  // The renderer stores the transition on the incoming scene. Capture the
+  // destination before opening the sheet, independently of later selection.
+  Future<void> _transitionAt(int i) async {
+    if (i < 1 || i >= c.project.scenes.length) return;
+    if (c.playing) c.pause();
+    final target = c.project.scenes[i];
+    final t = await pickTransition(context, target['transition'] as Json, '$i번 → ${i + 1}번 장면 전환', applyLabel: '이곳만 적용');
+    if (t == null || i >= c.project.scenes.length || c.project.scenes[i]['id'] != target['id']) return;
+    final scene = copyJson(c.project.scenes[i])..['transition'] = t;
+    await _run('set_scene', {'index': i, 'scene': scene});
   }
 
   Future<void> sceneLook() async {
@@ -572,9 +581,15 @@ class Tools {
 
   Future<void> rangeTransition() async {
     final r = c.range;
-    if (r == null) return;
-    final t = await pickTransition(context, c.project.scenes[r.$1]['transition'] as Json, '선택한 $_rangeCount개 장면 전환');
-    if (t != null) await _editRange((s) => s['transition'] = t);
+    if (r == null || r.$2 == 0) return;
+    final from = r.$1 == 0 ? 1 : r.$1;
+    if (from == r.$2) return _transitionAt(from);
+    if (c.playing) c.pause();
+    final count = r.$2 - from + 1;
+    final t = await pickTransition(context, c.project.scenes[from]['transition'] as Json, '선택한 장면으로 들어오는 전환', applyLabel: '$count곳에 적용');
+    if (t == null || c.range != r) return;
+    final scenes = [for (var i = from; i <= r.$2; i++) copyJson(c.project.scenes[i])..['transition'] = t];
+    await _run('set_scenes', {'from': from, 'scenes': scenes});
   }
 
   Future<void> rangeLook() async {
@@ -799,7 +814,7 @@ class Tools {
           ToolItem(Icons.rotate_90_degrees_cw_outlined, '회전', rotate),
           ToolItem(Icons.center_focus_strong_outlined, '위치 초기화', resetFraming),
           ToolItem(Icons.auto_awesome_outlined, '필터', sceneLook),
-          ToolItem(Icons.compare_arrows, '전환', sceneTransition),
+          ToolItem(Icons.compare_arrows, '전환', sceneTransition, enabled: (c.scene ?? 0) > 0),
           ToolItem(Icons.copy_outlined, '복제', duplicate),
           ToolItem(Icons.arrow_back, '앞으로', () => move(-1)),
           ToolItem(Icons.arrow_forward, '뒤로', () => move(1)),
@@ -816,7 +831,7 @@ class Tools {
           ToolItem(Icons.swap_horiz, '순서', () => openPhotoOrder(context, c, from: c.range?.$1, to: c.range?.$2)),
           ToolItem(Icons.timer_outlined, '길이', rangeDuration),
           ToolItem(Icons.open_with, '움직임', rangeMotion),
-          ToolItem(Icons.compare_arrows, '전환', rangeTransition),
+          ToolItem(Icons.compare_arrows, '선택 전환', rangeTransition, enabled: (c.range?.$2 ?? 0) > 0),
           ToolItem(Icons.auto_awesome_outlined, '필터', rangeLook),
           ToolItem(Icons.layers_clear_outlined, '효과 없애기', rangeClean),
           ToolItem(Icons.vertical_align_center, '당겨서 삭제', rangePullOut),
@@ -866,7 +881,7 @@ class Tools {
           ToolItem(Icons.text_fields, '텍스트', addText),
           ToolItem(Icons.emoji_emotions_outlined, '스티커', addSticker),
           ToolItem(Icons.auto_awesome_outlined, '필터', lookAll),
-          ToolItem(Icons.compare_arrows, '전환', transitionsAll, enabled: c.project.scenes.length > 1),
+          ToolItem(Icons.all_inclusive, '전체 전환', transitionsAll, enabled: c.project.scenes.length > 1),
           ToolItem(Icons.aspect_ratio, '화면', frameSettings),
           ToolItem(Icons.subtitles_outlined, '자막 모양', subtitleStyle),
           ToolItem(Icons.font_download_outlined, '글씨체', () => showFontSheet(context, c)),
@@ -1034,9 +1049,10 @@ class _TemplateIcon extends CustomPainter {
   bool shouldRepaint(_TemplateIcon old) => old.t != t;
 }
 
-Future<Json?> pickTransition(BuildContext context, Json current, String title) {
+Future<Json?> pickTransition(BuildContext context, Json current, String title, {required String applyLabel}) {
   var kind = current['kind'] as String;
-  var ms = ((current['duration_ms'] as int?) ?? 400).toDouble();
+  final duration = current['duration_ms'] as int? ?? 0;
+  var ms = (duration <= 0 ? 400 : duration.clamp(100, 2000)).toDouble();
   return showModalBottomSheet<Json>(
     context: context,
     builder: (context) => StatefulBuilder(
@@ -1077,7 +1093,10 @@ Future<Json?> pickTransition(BuildContext context, Json current, String title) {
               padding: const EdgeInsets.all(16),
               child: SizedBox(
                 width: double.infinity,
-                child: FilledButton(onPressed: () => Navigator.pop(context, {'kind': kind, 'duration_ms': ms.round()}), child: const Text('적용')),
+                child: FilledButton(
+                  onPressed: () => Navigator.pop(context, {'kind': kind, 'duration_ms': ms.round()}),
+                  child: Text(applyLabel),
+                ),
               ),
             ),
           ],

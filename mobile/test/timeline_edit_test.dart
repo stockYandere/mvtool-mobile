@@ -1,0 +1,152 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mvtool/editor/controller.dart';
+import 'package:mvtool/editor/timeline.dart';
+import 'package:mvtool/editor/timeline_snap.dart';
+import 'package:mvtool/editor/tools.dart';
+import 'package:mvtool/engine.dart';
+import 'package:mvtool/model.dart';
+
+Json _fixture() => {
+  'settings': {
+    'default_transition': {'kind': 'None', 'duration_ms': 400},
+  },
+  'media': <Json>[],
+  'overlays': <Json>[],
+  'lyrics': <Json>[],
+  'scenes': [
+    for (var i = 1; i <= 4; i++)
+      {
+        'id': i,
+        'duration_ms': 2000,
+        'cells': [{'media': i}],
+        'template': 'Single',
+        'transition': {'kind': 'None', 'duration_ms': 0},
+      },
+  ],
+};
+
+class _Recorder implements Engine {
+  final calls = <(String, Json)>[];
+
+  @override
+  Future<Json> call(String op, [Map<String, Object?> args = const {}]) async {
+    calls.add((op, copyJson(args)));
+    return {'result': null};
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  test('nearest exact SRT boundary wins, even when a cut was visited first', () {
+    final p = _fixture();
+    p.lyrics.add({'start_ms': 2117, 'end_ms': 3419});
+    final snap = TimelineSnap(p, cut: 2);
+    expect(snap.resolve(2101, .05).time, 2117);
+    expect(snap.resolve(3399, .05).time, 3419);
+    expect(snap.resolve(4003, .05), (time: 4003, guide: null));
+    expect(snap.resolve(3000, .05).guide, isNull);
+    expect(snap.resolve(3399, .6).time, 3419);
+    expect(snap.resolve(3398, .6).guide, isNull);
+    expect(snap.resolve(3399, .05, maxMs: 3380), (time: 3380, guide: null));
+  });
+
+  test('a lyric does not catch itself, but can align with a photo or another line', () {
+    final p = _fixture();
+    p.lyrics.addAll([{'start_ms': 1123, 'end_ms': 1998}, {'start_ms': 2555, 'end_ms': 4000}]);
+    final snap = TimelineSnap(p, lyric: 0);
+    expect(snap.resolve(1128, .05).guide, isNull);
+    expect(snap.resolve(1998, .05).time, 2000);
+    expect(snap.resolve(2549, .05).time, 2555);
+    expect(TimelineSnap(p, cut: 2).resolve(3998, .05).guide, 4000);
+  });
+
+  test('overlays and audio parts contribute real boundaries and either end can align', () {
+    final p = _fixture();
+    p.overlays.add({'id': 8, 'start_ms': 712, 'end_ms': 1213});
+    p.media.add({'id': 1, 'duration_ms': 9000});
+    p['audio'] = {
+      'media': 1,
+      'timeline_start_ms': 4500,
+      'parts': [{'start_ms': 10, 'end_ms': 843}, {'start_ms': 2000, 'end_ms': 3600}],
+    };
+    final snap = TimelineSnap(p);
+    expect(snap.resolve(1200, .05).time, 1213);
+    expect(snap.resolve(5319, .05).time, 5333);
+    expect(snap.resolve(6932, .05).time, 6933);
+    expect(TimelineSnap(p, audio: true).resolve(5320, .05).guide, isNull);
+    final move = TimelineSnap(p, overlayId: 8);
+    expect(move.resolve(723, .05).guide, isNull);
+    expect(move.resolve(1504, .05, length: 501), (time: 1499, guide: 2000));
+  });
+
+  testWidgets('selection gates transitions and the single action writes only the incoming scene', (tester) async {
+    final engine = _Recorder();
+    final c = EditorController(engine, Directory.systemTemp, _fixture());
+    addTearDown(c.dispose);
+    late Tools tools;
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) {
+      tools = Tools(c, () => context);
+      return const Scaffold();
+    })));
+    ToolItem tool(String label) => tools.items().singleWhere((item) => item.label == label);
+    expect(tools.items().any((it) => it.label == '전환'), isFalse);
+    expect(tool('전체 전환').enabled, isTrue);
+    c.select(Sel.scene, scene: 0);
+    expect(tool('전환').enabled, isFalse);
+    c.select(Sel.scene, scene: 2);
+    tool('전환').onTap();
+    await tester.pumpAndSettle();
+    expect(find.text('2번 → 3번 장면 전환'), findsOneWidget);
+    await tester.tap(find.text('디졸브'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('이곳만 적용'));
+    await tester.pumpAndSettle();
+    final (op, args) = engine.calls.single;
+    expect(op, 'set_scene');
+    expect(args['index'], 2);
+    expect(args['scene']['transition'], {'kind': 'Crossfade', 'duration_ms': 400});
+    expect(c.project.settings['default_transition']['kind'], 'None');
+    c.selectRange(1, 2);
+    tool('선택 전환').onTap();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('2곳에 적용'));
+    await tester.pumpAndSettle();
+    expect(engine.calls.last.$1, 'set_scenes');
+    expect(engine.calls.last.$2['from'], 1);
+    expect(engine.calls.last.$2['scenes'], hasLength(2));
+    c.deselect();
+    tool('전체 전환').onTap();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('전체 적용'));
+    await tester.pumpAndSettle();
+    expect(engine.calls.map((e) => e.$1), ['set_scene', 'set_scenes', 'set_all_transitions']);
+  });
+
+  testWidgets('dragging a photo handle aligns it to a non-round caption end', (tester) async {
+    final engine = _Recorder();
+    final p = _fixture();
+    p.lyrics.add({'start_ms': 470, 'end_ms': 2817, 'text': '가사'});
+    final c = EditorController(engine, Directory.systemTemp, p);
+    addTearDown(c.dispose);
+    c.select(Sel.scene, scene: 0);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Timeline(c: c, onAddPhotos: () {}, onFillGap: (_) {}))));
+    final origin = tester.getTopLeft(find.byType(Timeline));
+    final mid = tester.getSize(find.byType(Timeline)).width / 2;
+    final finger = await tester.startGesture(origin + Offset(mid + 92, 50));
+    await finger.moveBy(const Offset(30, 0));
+    await tester.pump();
+    await finger.moveBy(const Offset(10, 0));
+    await tester.pump();
+    await finger.up();
+    await tester.pump();
+    expect(engine.calls.first.$1, 'checkpoint');
+    expect(engine.calls.last.$1, 'move_cut');
+    expect(engine.calls.last.$2['cut'], 1);
+    expect(engine.calls.last.$2['t'], 2817);
+  });
+}

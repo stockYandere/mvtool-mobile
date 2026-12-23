@@ -13,6 +13,7 @@ import '../model.dart';
 import '../theme.dart';
 import 'controller.dart';
 import 'preview.dart' show Throttle;
+import 'timeline_snap.dart';
 
 /// Small decoded thumbnails of picture files, shared by every painter.
 class Thumbs extends ChangeNotifier {
@@ -62,7 +63,14 @@ class _TimelineState extends State<Timeline> {
   double _pxPerMs = 0.05;
   double _zoomStart = 0.05;
   _Mode _mode = _Mode.none;
+  Offset? _down;
+  late TimelineSnap _targets;
+  late Json _dragProject;
   int _grabMs = 0;
+  int _minMs = 0;
+  int? _maxMs;
+  int _length = 0;
+  int? _guide;
   Json? _editing;
   int _editIndex = 0;
   late final Throttle _throttle = Throttle(widget.c);
@@ -231,121 +239,143 @@ class _TimelineState extends State<Timeline> {
     c.deselect();
   }
 
-  bool _near(double x, int ms) => (x - _x(ms)).abs() < _handle * 1.4;
+  // Test the original touch (before Flutter's drag threshold). On a short
+  // clip both hit boxes can overlap, so choose the nearer edge.
+  _Mode _handleAt(double x, int start, int end, _Mode left, _Mode right) {
+    final dl = left == _Mode.none ? double.infinity : (x - _x(start)).abs();
+    final dr = (x - _x(end)).abs();
+    if (math.min(dl, dr) > _handle * 1.4) return _Mode.scrub;
+    return dl < dr ? left : right;
+  }
 
   void _start(ScaleStartDetails d) {
-    final p = d.localFocalPoint;
+    final p = _down ?? d.localFocalPoint;
     final y = p.dy;
     _zoomStart = _pxPerMs;
     _mode = _Mode.scrub;
     if (d.pointerCount > 1) return;
+    if (c.playing) c.pause();
     final project = c.project;
+    _minMs = 0;
+    _maxMs = null;
+    _length = 0;
+    int? cut, lyric, overlayId;
+    var audio = false;
+    final touch = _ms(p.dx);
+    var anchor = touch;
     if (c.sel == Sel.scene && c.scene != null && y >= _scenesTop && y < _scenesTop + _sceneH) {
-      // Each handle moves one cut: the scene beside it gives or takes the time.
-      final start = project.sceneStart(c.scene!);
-      final end = project.sceneStart(c.scene! + 1);
-      if (_near(p.dx, end)) {
-        _mode = _Mode.sceneEnd;
-        _editIndex = c.scene! + 1;
-      } else if (c.scene! > 0 && _near(p.dx, start)) {
-        _mode = _Mode.sceneStart;
-        _editIndex = c.scene!;
-      }
+      final i = c.scene!;
+      final start = project.sceneStart(i);
+      final end = project.sceneStart(i + 1);
+      _mode = _handleAt(p.dx, start, end, i == 0 ? _Mode.none : _Mode.sceneStart, _Mode.sceneEnd);
+      if (_mode == _Mode.scrub) return;
+      _editIndex = _mode == _Mode.sceneEnd ? i + 1 : i;
+      cut = _editIndex;
+      anchor = _mode == _Mode.sceneEnd ? end : start;
+      _minMs = project.sceneStart(cut - 1) + 100;
+      if (cut < project.scenes.length) _maxMs = project.sceneStart(cut + 1) - 100;
     } else if (c.sel == Sel.overlay && y >= _overlaysTop) {
       final o = c.selectedOverlay;
-      final lane = o == null ? -1 : _overlayLanes()[project.overlays.indexOf(o)];
+      if (o == null) return;
+      final lane = _overlayLanes()[project.overlays.indexOf(o)];
       final top = _overlaysTop + lane * _laneH;
-      if (o != null && y >= top && y < top + _laneH) {
-        final (s, e) = (o['start_ms'] as int, o['end_ms'] as int);
-        _editing = copyJson(o);
-        if (_near(p.dx, e)) {
-          _mode = _Mode.overlayEnd;
-        } else if (_near(p.dx, s)) {
-          _mode = _Mode.overlayStart;
-        } else if (_ms(p.dx) > s && _ms(p.dx) < e) {
-          _mode = _Mode.overlayMove;
-          _grabMs = _ms(p.dx) - s;
-        }
+      if (y < top || y >= top + _laneH) return;
+      overlayId = o['id'] as int;
+      _editing = copyJson(o);
+      final (s, e) = (o['start_ms'] as int, o['end_ms'] as int);
+      _mode = _handleAt(p.dx, s, e, _Mode.overlayStart, _Mode.overlayEnd);
+      if (_mode == _Mode.scrub && touch > s && touch < e) {
+        _mode = _Mode.overlayMove;
+        _length = e - s;
       }
+      anchor = _mode == _Mode.overlayEnd ? e : s;
+      if (_mode == _Mode.overlayEnd) _minMs = s + 100;
+      if (_mode == _Mode.overlayStart) _maxMs = e - 100;
     } else if (c.sel == Sel.lyric && c.lyric != null && y >= _lyricsTop && y < _lyricsTop + _laneH) {
-      final l = project.lyrics[c.lyric!];
-      if (_near(p.dx, l['end_ms'] as int)) {
-        _mode = _Mode.lyricEnd;
-      } else if (_near(p.dx, l['start_ms'] as int)) {
-        _mode = _Mode.lyricStart;
-      }
       _editIndex = c.lyric!;
+      lyric = _editIndex;
+      final line = project.lyrics[_editIndex];
+      final (s, e) = (line['start_ms'] as int, line['end_ms'] as int);
+      _mode = _handleAt(p.dx, s, e, _Mode.lyricStart, _Mode.lyricEnd);
+      anchor = _mode == _Mode.lyricEnd ? e : s;
+      if (_mode == _Mode.lyricEnd) _minMs = s + 100;
+      if (_mode == _Mode.lyricStart) _maxMs = e - 100;
     } else if (c.sel == Sel.audio && y >= _audioTop && y < _audioTop + _audioH) {
       final r = project.audioRange();
-      if (r != null && _near(p.dx, r.$1)) {
-        _mode = _Mode.audioTrimStart;
-      } else if (r != null && _near(p.dx, r.$2)) {
-        _mode = _Mode.audioTrimEnd;
-      } else if (r != null && _ms(p.dx) >= r.$1 && _ms(p.dx) <= r.$2) {
+      final parts = project.audioParts();
+      if (r == null || parts.isEmpty) return;
+      audio = true;
+      _mode = _handleAt(p.dx, r.$1, r.$2, _Mode.audioTrimStart, _Mode.audioTrimEnd);
+      anchor = _mode == _Mode.audioTrimEnd ? r.$2 : r.$1;
+      if (_mode == _Mode.audioTrimStart) {
+        _minMs = math.max(0, r.$1 - parts.first.$1);
+        _maxMs = r.$1 + math.max(0, parts.first.$2 - parts.first.$1 - 100);
+      } else if (_mode == _Mode.audioTrimEnd) {
+        final duration = project.audioMedia()!['duration_ms'] as int? ?? 0;
+        _minMs = r.$2 - (parts.last.$2 - parts.last.$1) + 100;
+        _maxMs = r.$2 + duration - parts.last.$2;
+        if (_maxMs! < _minMs) {
+          _mode = _Mode.scrub;
+          return;
+        }
+      } else if (touch >= r.$1 && touch <= r.$2) {
         _mode = _Mode.audioMove;
         _editing = copyJson(project.audio!);
-        _grabMs = _ms(p.dx) - r.$1;
+        _length = r.$2 - r.$1;
       }
     }
-    if (_mode != _Mode.scrub) {
-      c.checkpoint();
-    } else if (c.playing) {
-      c.pause();
-    }
+    if (_mode == _Mode.scrub) return;
+    _dragProject = project;
+    _grabMs = touch - anchor;
+    _targets = TimelineSnap(project, cut: cut, lyric: lyric, overlayId: overlayId, audio: audio);
+    c.checkpoint();
   }
 
-  /// Snaps a time to the playhead and scene cuts when close (8 px).
-  int _snap(int ms) {
-    final targets = [
-      c.playhead.value,
-      for (var i = 0; i <= c.project.scenes.length; i++) c.project.sceneStart(i),
-      for (final l in c.project.lyrics) ...[l['start_ms'] as int, l['end_ms'] as int],
-    ];
-    for (final t in targets) {
-      if ((t - ms).abs() * _pxPerMs < 8) return t;
-    }
-    return ms;
+  void _finishDrag() {
+    _mode = _Mode.none;
+    _editing = null;
+    _down = null;
+    if (_guide != null) setState(() => _guide = null);
   }
 
   void _update(ScaleUpdateDetails d) {
-    if (d.pointerCount > 1 && d.scale != 1.0) {
+    if (d.pointerCount > 1) {
+      _finishDrag();
       setState(() => _pxPerMs = (_zoomStart * d.scale).clamp(0.004, 0.6));
       return;
     }
-    final x = d.localFocalPoint.dx;
-    final e = _editing;
+    if (_mode == _Mode.none) return;
+    if (_mode == _Mode.scrub) {
+      c.seek((c.playhead.value - d.focalPointDelta.dx / _pxPerMs).round());
+      return;
+    }
+    final raw = _ms(d.localFocalPoint.dx) - _grabMs;
+    final result = _targets.resolve(raw, _pxPerMs, minMs: _minMs, maxMs: _maxMs, length: _length);
+    if (result.guide != _guide) {
+      if (result.guide != null) HapticFeedback.selectionClick();
+      setState(() => _guide = result.guide);
+    }
+    final t = result.time;
     switch (_mode) {
-      case _Mode.scrub:
-        c.seek((c.playhead.value - d.focalPointDelta.dx / _pxPerMs).round());
       case _Mode.sceneEnd || _Mode.sceneStart:
-        _throttle.send('move_cut', {'cut': _editIndex, 't': math.max(0, _snap(_ms(x)))});
-      case _Mode.overlayEnd:
-        e!['end_ms'] = math.max((e['start_ms'] as int) + 100, _snap(_ms(x)));
-        _throttle.send('set_overlay', {'overlay': e});
-      case _Mode.overlayStart:
-        e!['start_ms'] = _snap(_ms(x)).clamp(0, (e['end_ms'] as int) - 100);
-        _throttle.send('set_overlay', {'overlay': e});
-      case _Mode.overlayMove:
-        final len = (e!['end_ms'] as int) - (e['start_ms'] as int);
-        final s = math.max(0, _snap(_ms(x) - _grabMs));
-        e['start_ms'] = s;
-        e['end_ms'] = s + len;
-        _throttle.send('set_overlay', {'overlay': e});
+        _throttle.send('move_cut', {'cut': _editIndex, 't': t});
+      case _Mode.overlayStart || _Mode.overlayEnd || _Mode.overlayMove:
+        final o = copyJson(_editing!);
+        o[_mode == _Mode.overlayEnd ? 'end_ms' : 'start_ms'] = t;
+        if (_mode == _Mode.overlayMove) o['end_ms'] = t + _length;
+        _throttle.send('set_overlay', {'overlay': o});
       case _Mode.lyricStart || _Mode.lyricEnd:
-        final lyrics = [for (final l in c.project.lyrics) copyJson(l)];
-        final l = lyrics[_editIndex];
-        if (_mode == _Mode.lyricEnd) {
-          l['end_ms'] = math.max((l['start_ms'] as int) + 100, _snap(_ms(x)));
-        } else {
-          l['start_ms'] = _snap(_ms(x)).clamp(0, (l['end_ms'] as int) - 100);
-        }
+        // The engine sorts lines after each edit. Keep targeting the original
+        // line even when its start crosses a neighbour during this drag.
+        final lyrics = [for (final l in _dragProject.lyrics) copyJson(l)];
+        lyrics[_editIndex][_mode == _Mode.lyricEnd ? 'end_ms' : 'start_ms'] = t;
         _throttle.send('set_lyrics', {'lyrics': lyrics});
       case _Mode.audioMove:
-        e!['timeline_start_ms'] = math.max(0, _snap(_ms(x) - _grabMs));
-        _throttle.send('set_audio_track', {'track': e});
+        final track = copyJson(_editing!)..['timeline_start_ms'] = t;
+        _throttle.send('set_audio_track', {'track': track});
       case _Mode.audioTrimStart || _Mode.audioTrimEnd:
-        _throttle.send('audio_trim', {'start': _mode == _Mode.audioTrimStart, 't': math.max(0, _snap(_ms(x)))});
-      case _Mode.none:
+        _throttle.send('audio_trim', {'start': _mode == _Mode.audioTrimStart, 't': t});
+      case _Mode.none || _Mode.scrub:
         break;
     }
   }
@@ -367,37 +397,41 @@ class _TimelineState extends State<Timeline> {
           onLongPressCancel: _rangeDone,
           onScaleStart: _start,
           onScaleUpdate: _update,
-          onScaleEnd: (_) => _mode = _Mode.none,
-          child: SingleChildScrollView(
-            physics: const NeverScrollableScrollPhysics(),
-            child: SizedBox(
-              height: math.max(height, box.maxHeight.isFinite ? box.maxHeight : height),
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: CustomPaint(painter: _TimelinePainter(this, lanes, Listenable.merge([c, c.playhead, c.timelineDrop, Thumbs.instance]))),
-                  ),
-                  // Add photos at the end of the track, like CapCut's "+".
-                  ValueListenableBuilder<int>(
-                    valueListenable: c.playhead,
-                    builder: (context, t, _) {
-                      final x = _x(c.project.totalMs) + 8;
-                      return Positioned(
-                        left: x.clamp(_width / 2 + 8, _width - 52),
-                        top: _scenesTop + (_sceneH - 44) / 2,
-                        child: Material(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(8),
-                          child: InkWell(
-                            onTap: widget.onAddPhotos,
+          onScaleEnd: (_) => _finishDrag(),
+          child: Listener(
+            behavior: HitTestBehavior.opaque,
+            onPointerDown: (e) => _down = e.localPosition,
+            child: SingleChildScrollView(
+              physics: const NeverScrollableScrollPhysics(),
+              child: SizedBox(
+                height: math.max(height, box.maxHeight.isFinite ? box.maxHeight : height),
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: CustomPaint(painter: _TimelinePainter(this, lanes, Listenable.merge([c, c.playhead, c.timelineDrop, Thumbs.instance]))),
+                    ),
+                    // Add photos at the end of the track, like CapCut's "+".
+                    ValueListenableBuilder<int>(
+                      valueListenable: c.playhead,
+                      builder: (context, t, _) {
+                        final x = _x(c.project.totalMs) + 8;
+                        return Positioned(
+                          left: x.clamp(_width / 2 + 8, _width - 52),
+                          top: _scenesTop + (_sceneH - 44) / 2,
+                          child: Material(
+                            color: Colors.white,
                             borderRadius: BorderRadius.circular(8),
-                            child: const SizedBox(width: 44, height: 44, child: Icon(Icons.add, color: Colors.black)),
+                            child: InkWell(
+                              onTap: widget.onAddPhotos,
+                              borderRadius: BorderRadius.circular(8),
+                              child: const SizedBox(width: 44, height: 44, child: Icon(Icons.add, color: Colors.black)),
+                            ),
                           ),
-                        ),
-                      );
-                    },
-                  ),
-                ],
+                        );
+                      },
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -661,6 +695,15 @@ class _TimelinePainter extends CustomPainter {
         ..strokeWidth = 2,
     );
     canvas.drawCircle(Offset(mid, 3), 4, Paint()..color = Colors.white);
+    final guide = s._guide;
+    if (guide != null) {
+      final x = s._x(guide);
+      final paint = Paint()
+        ..color = const Color(0xFF59FFE2)
+        ..strokeWidth = 2;
+      canvas.drawLine(Offset(x, _ruler), Offset(x, size.height), paint);
+      canvas.drawCircle(Offset(x, _ruler), 4, paint);
+    }
   }
 
   /// Source rect of an image cropped to [aspect] (w / h), centred.
