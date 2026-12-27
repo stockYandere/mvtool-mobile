@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../model.dart';
 import '../platform.dart';
 import '../theme.dart';
+import '../update_button.dart';
 import 'controller.dart';
 import 'export_sheet.dart';
 import 'entrance_panel.dart';
@@ -66,6 +67,7 @@ class _EditorPageState extends State<EditorPage> with TickerProviderStateMixin {
             child: Text(c.name, style: const TextStyle(fontSize: 16)),
           ),
           actions: [
+            UpdateButton(beforeInstall: _leave, enabled: c.busy == null && c.entranceScene == null),
             IconButton(tooltip: '실행 취소', onPressed: c.canUndo ? c.undo : null, icon: const Icon(Icons.undo)),
             IconButton(tooltip: '다시 실행', onPressed: c.canRedo ? c.redo : null, icon: const Icon(Icons.redo)),
             Padding(

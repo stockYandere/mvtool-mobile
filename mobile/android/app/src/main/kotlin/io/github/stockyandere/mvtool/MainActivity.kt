@@ -26,6 +26,8 @@ class MainActivity : FlutterActivity() {
     private lateinit var channel: MethodChannel
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
+    private val updater by lazy { UpdateInstaller(applicationContext) }
+    private var pendingInstall: MethodChannel.Result? = null
     private val importer by lazy { Importer(this) }
     private val library by lazy { MediaLibrary(this) }
     private val thumbs = Executors.newFixedThreadPool(4)
@@ -48,6 +50,27 @@ class MainActivity : FlutterActivity() {
 
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "appVersion" -> result.success(updater.version())
+            "updatePath" -> result.success(updater.prepare())
+            "verifyUpdate" -> {
+                val version = call.argument<String>("version")!!
+                val digest = call.argument<String>("digest")!!
+                background(result) {
+                    updater.verify(version, digest)
+                    true
+                }
+            }
+            "installUpdate" -> {
+                check(pendingInstall == null) { "설치 권한을 확인 중이에요." }
+                if (packageManager.canRequestPackageInstalls()) {
+                    launchUpdate(result)
+                } else {
+                    val settings = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(settings, INSTALL_PERMISSION)
+                    pendingInstall = result
+                }
+            }
             "filesDir" -> result.success(filesDir.path)
             "pickImages" -> {
                 val multiple = call.argument<Boolean>("multiple") ?: true
@@ -249,10 +272,29 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun launchUpdate(result: MethodChannel.Result) {
+        try {
+            if (!packageManager.canRequestPackageInstalls()) {
+                result.error("permission", "MV Tool의 ‘이 출처 허용’을 켜야 설치할 수 있어요.", null)
+                return
+            }
+            startActivity(updater.intent())
+            result.success(null)
+        } catch (e: Exception) {
+            result.error("install", e.message ?: "설치 화면을 열지 못했어요.", null)
+        }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == INSTALL_PERMISSION) {
+            val install = pendingInstall ?: return
+            pendingInstall = null
+            launchUpdate(install)
+            return
+        }
         if (requestCode != PICK) return
         val (kind, result) = pending ?: return
         pending = null
@@ -396,6 +438,7 @@ class MainActivity : FlutterActivity() {
     }
 
     companion object {
+        private const val INSTALL_PERMISSION = 4204
         private const val PICK = 4201
         private const val PERMISSION = 4202
         private const val NOTIFICATIONS = 4203

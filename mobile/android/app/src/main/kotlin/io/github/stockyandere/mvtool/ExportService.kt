@@ -167,6 +167,8 @@ class ExportService : Service() {
         private const val PENDING_FLAGS = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         private var active: Request? = null
 
+        fun isRunning() = active != null
+
         fun owns(engine: FlutterEngine?) = active?.flutterEngine === engine && engine != null
 
         fun hostDestroyed(engine: FlutterEngine?) {

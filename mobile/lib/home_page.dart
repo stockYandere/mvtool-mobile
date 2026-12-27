@@ -12,6 +12,7 @@ import 'engine.dart';
 import 'model.dart';
 import 'platform.dart';
 import 'theme.dart';
+import 'update_button.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key, required this.engine});
@@ -78,6 +79,7 @@ class _HomePageState extends State<HomePage> {
     super.initState();
     _load();
     _resume();
+    checkAtLaunch();
   }
 
   /// Once per app start, carries on with the last project (like MV Pocket);
@@ -244,6 +246,7 @@ class _HomePageState extends State<HomePage> {
       child: Scaffold(
         appBar: _chosen.isEmpty
             ? AppBar(
+                actions: const [UpdateButton()],
                 title: const Text('MV Tool', style: TextStyle(fontWeight: FontWeight.w700)),
               )
             : AppBar(
