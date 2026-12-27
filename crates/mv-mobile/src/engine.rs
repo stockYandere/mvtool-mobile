@@ -322,7 +322,13 @@ impl Engine {
             "draw_split" => {
                 let (scene, cell): (usize, usize) = (arg(cmd, "scene")?, arg(cmd, "cell")?);
                 let stroke: Vec<mv_core::Point> = arg(cmd, "stroke")?;
-                self.edit(cmd, |p| Ok(json!(p.draw_split(scene, cell, &stroke)?)))
+                self.edit(cmd, |p| {
+                    if opt(cmd, "full_frame").unwrap_or(false) {
+                        let source = p.scenes.get_mut(scene).and_then(|s| s.cells.get_mut(cell)).ok_or("사진이 없습니다")?;
+                        source.full_frame = true;
+                    }
+                    Ok(json!(p.draw_split(scene, cell, &stroke)?))
+                })
             }
             "set_cell_image" => {
                 let path: String = arg(cmd, "path")?;
@@ -348,7 +354,10 @@ impl Engine {
                     for (k, mut scene) in scenes.into_iter().enumerate() {
                         let old = p.scenes.get_mut(from + k).ok_or("no scene")?;
                         scene.id = old.id;
-                        scene.duration_ms = scene.duration_ms.max(mv_core::MIN_SCENE_MS);
+                        // Preserve exact SRT edges on style-only edits, including tiny gaps.
+                        if scene.duration_ms != old.duration_ms {
+                            scene.duration_ms = scene.duration_ms.max(mv_core::MIN_SCENE_MS);
+                        }
                         *old = scene;
                     }
                     Ok(Value::Null)
@@ -542,13 +551,28 @@ impl Engine {
                     Ok(json!(beat.map(|b| b.0)))
                 })
             }
+            "shift_visuals" => {
+                let delta: i64 = arg(cmd, "delta_ms")?;
+                self.edit(cmd, |p| {
+                    p.shift_visuals(delta)?;
+                    Ok(json!(delta))
+                })
+            }
+            "align_lyric_scenes" => self.edit(cmd, |p| Ok(json!(p.align_lyric_scenes()?))),
             "import_srt" => {
                 let path: String = arg(cmd, "path")?;
                 let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
                 let lyrics = srt::parse_srt(&mv_media::decode_text(&bytes)).map_err(|e| e.to_string())?;
                 self.edit(cmd, |p| {
                     p.lyrics = lyrics;
-                    Ok(json!(p.lyrics.len()))
+                    let count = p.scenes.iter().filter(|s| !s.is_empty()).count();
+                    match p.align_lyric_scenes() {
+                        Ok(placed) => Ok(json!({"lines": p.lyrics.len(), "placed": placed, "extra": count - placed})),
+                        Err(reason) => {
+                            p.lyric_slots();
+                            Ok(json!({"lines": p.lyrics.len(), "warning": reason}))
+                        }
+                    }
                 })
             }
             "lyrics_from_taps" => {
@@ -637,7 +661,11 @@ impl Engine {
             "set_template" => {
                 let (index, template): (usize, Template) = (arg(cmd, "index")?, arg(cmd, "template")?);
                 self.edit(cmd, |p| {
-                    p.set_template(index, template);
+                    if opt(cmd, "full_frame").unwrap_or(false) {
+                        p.split_photo(index, template)?;
+                    } else {
+                        p.set_template(index, template);
+                    }
                     Ok(Value::Null)
                 })
             }
@@ -668,7 +696,10 @@ impl Engine {
                 self.edit(cmd, |p| {
                     let old = p.scenes.get_mut(index).ok_or("no scene")?;
                     scene.id = old.id;
-                    scene.duration_ms = scene.duration_ms.max(mv_core::MIN_SCENE_MS);
+                    // Preserve exact SRT edges on style-only edits, including tiny gaps.
+                    if scene.duration_ms != old.duration_ms {
+                        scene.duration_ms = scene.duration_ms.max(mv_core::MIN_SCENE_MS);
+                    }
                     *old = scene;
                     Ok(Value::Null)
                 })
@@ -1120,5 +1151,28 @@ mod tests {
         let frame = e.render(1000, 80, 60);
         let c = frame.pixel(40, 30).unwrap();
         assert_eq!((c.red(), c.green(), c.blue()), (255, 0, 0));
+    }
+    #[test]
+    fn srt_after_photos_is_a_single_edit_with_extras_in_the_tray() {
+        let e = Engine::default();
+        run(&e, json!({"op":"new","width":90,"height":160}));
+        run(&e, json!({"op":"add_images","paths":["a.jpg","b.jpg","c.jpg"]}));
+        run(&e, json!({"op":"set_template","index":0,"template":"Rows2","full_frame":true}));
+        let before = e.project();
+        let file = std::env::temp_dir().join(format!("mv-align-{}.srt", std::process::id()));
+        std::fs::write(&file, "1\n00:00:01,000 --> 00:00:02,000\na\n\n2\n00:00:02,100 --> 00:00:04,000\nb\n").unwrap();
+        let r = run(&e, json!({"op":"import_srt","path":file}));
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(r["result"]["placed"], 2);
+        let aligned = e.project();
+        assert_eq!(aligned.scenes[1].cells, before.scenes[0].cells);
+        assert!(aligned.scenes[1].cells.iter().all(|c| c.full_frame));
+        assert_eq!(aligned.photo_tray.as_ref().unwrap(), &[before.scenes[2].cells[0].media.unwrap()]);
+        run(&e, json!({"op":"shift_visuals","delta_ms":-100}));
+        assert_eq!(e.project().scene_start_ms(1), 900);
+        run(&e, json!({"op":"undo"}));
+        assert_eq!(e.project(), aligned);
+        run(&e, json!({"op":"undo"}));
+        assert_eq!(e.project(), before);
     }
 }

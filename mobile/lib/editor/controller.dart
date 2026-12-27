@@ -50,6 +50,8 @@ class EditorController extends ChangeNotifier {
   int peakMs = 50;
   String? _loadedMusic;
 
+  String? _savedStyle;
+  static Json? _recentStyle;
   Timer? _saveTimer;
   String? busy;
 
@@ -60,9 +62,42 @@ class EditorController extends ChangeNotifier {
   /// project with only music still plays, e.g. to time lyrics).
   int get total => math.max(project.totalMs, project.audioRange()?.$2 ?? 0);
 
+  // Only new projects inherit the last style. Loading a saved project always
+  // restores its own subtitle, including a custom font and preview position.
+  static Future<Json?> lastSubtitle() async {
+    if (_recentStyle != null) return copyJson(_recentStyle!);
+    final prefs = await Native.settings();
+    final remembered = prefs['last_subtitle'];
+    if (remembered is Json) return remembered;
+    final last = prefs['last_project'];
+    if (last is! String) return null;
+    try {
+      final old = jsonDecode(await File('$last/project.mvproj').readAsString());
+      if (old is Json && old['subtitle'] is Json) return old.subtitle;
+    } on FileSystemException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+    return null;
+  }
+
   static Future<EditorController> open(Engine engine, Directory dir) async {
     final file = File('${dir.path}/project.mvproj');
-    final reply = file.existsSync() ? await engine.call('open', {'path': file.path}) : await engine.call('get');
+    final existing = file.existsSync();
+    if (!existing) {
+      final style = await lastSubtitle();
+      if (style != null) {
+        final font = style['font'];
+        if (font is String && !File(font).existsSync()) style['font'] = null;
+        try {
+          await engine.call('set_subtitle', {'style': style, 'history': false});
+        } on EngineError {
+          // An incompatible preference must never block project creation.
+        }
+      }
+    }
+    final reply = existing ? await engine.call('open', {'path': file.path}) : await engine.call('get');
     final c = EditorController(engine, dir, reply['project'] as Json);
     final meta = File('${dir.path}/meta.json');
     if (meta.existsSync()) c._meta = jsonDecode(meta.readAsStringSync()) as Json;
@@ -584,7 +619,17 @@ class EditorController extends ChangeNotifier {
   Future<void> save() async {
     _saveTimer?.cancel();
     _saveTimer = null;
+    if (project['subtitle'] is Json) _recentStyle = copyJson(project.subtitle);
     await engine.call('save', {'path': '${dir.path}/project.mvproj'});
+    if (project['subtitle'] is Json && _savedStyle != jsonEncode(project.subtitle)) {
+      final style = project.subtitle;
+      try {
+        await Native.saveSetting('last_subtitle', style);
+        _savedStyle = jsonEncode(style);
+      } on FileSystemException {
+        // Project saving is independent from the optional preference.
+      }
+    }
     _meta['updated'] = DateTime.now().millisecondsSinceEpoch;
     _meta['scenes'] = project.scenes.length;
     _meta['duration_ms'] = total;

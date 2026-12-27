@@ -293,3 +293,14 @@ int? sceneCellAt(Json scene, double x, double y) {
   }
   return null;
 }
+
+/// Full-frame pieces share placement, but keep their own entrance and order.
+void syncFraming(Json scene, Json source) {
+  if (source['full_frame'] != true) return;
+  for (final cell in (scene['cells'] as List).cast<Json>()) {
+    if (cell['full_frame'] != true || cell['media'] != source['media']) continue;
+    for (final key in ['fit', 'pan_x', 'pan_y', 'zoom', 'rotate', 'motion', 'start_view', 'end_view']) {
+      if (source.containsKey(key)) cell[key] = source[key];
+    }
+  }
+}

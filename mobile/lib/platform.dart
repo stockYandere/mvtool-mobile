@@ -216,10 +216,22 @@ class Native {
     }
   }
 
-  static Future<void> saveSetting(String key, Object? value) async {
+  // A project save and a picker preference can finish on the same frame.
+  static Future<void> _writes = Future.value();
+
+  static Future<void> saveSetting(String key, Object? value) {
+    final write = _writes.then((_) => _writeSetting(key, value));
+    _writes = write.catchError((Object _) {});
+    return write;
+  }
+
+  static Future<void> _writeSetting(String key, Object? value) async {
     final all = await settings();
     value == null ? all.remove(key) : all[key] = value;
-    await (await _settingsFile()).writeAsString(jsonEncode(all));
+    final target = await _settingsFile();
+    final temp = File('${target.path}.tmp');
+    await temp.writeAsString(jsonEncode(all));
+    await temp.rename(target.path);
   }
 
   /// [kind] is `audio`, `text` (subtitles) or `any`.

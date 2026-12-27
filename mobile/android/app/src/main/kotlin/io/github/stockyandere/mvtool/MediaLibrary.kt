@@ -23,7 +23,7 @@ class MediaLibrary(private val context: Context) {
         val byId = LinkedHashMap<String, Album>()
         var total = 0
         var first: Uri? = null
-        context.contentResolver.query(images, cols, null, null, "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { c ->
+        context.contentResolver.query(images, cols, null, null, "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC")?.use { c ->
             val idCol = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
             val bucketCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_ID)
             val nameCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
@@ -44,7 +44,7 @@ class MediaLibrary(private val context: Context) {
         val cols = arrayOf(MediaStore.Images.Media.BUCKET_ID)
         context.contentResolver.query(
             images, cols, "${MediaStore.Images.Media.BUCKET_DISPLAY_NAME} = ?",
-            arrayOf(name), "${MediaStore.Images.Media.DATE_ADDED} DESC",
+            arrayOf(name), "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC",
         )?.use { c ->
             if (c.moveToFirst()) return c.getString(0)
         }
@@ -56,7 +56,7 @@ class MediaLibrary(private val context: Context) {
         val where = if (album.isEmpty()) null else "${MediaStore.Images.Media.BUCKET_ID} = ?"
         val args = if (album.isEmpty()) null else arrayOf(album)
         val out = ArrayList<String>()
-        context.contentResolver.query(images, arrayOf(MediaStore.Images.Media._ID), where, args, "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { c ->
+        context.contentResolver.query(images, arrayOf(MediaStore.Images.Media._ID), where, args, "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC")?.use { c ->
             val idCol = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
             while (c.moveToNext()) out.add(ContentUris.withAppendedId(images, c.getLong(idCol)).toString())
         }

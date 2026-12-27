@@ -9,6 +9,7 @@ import '../pickers/subtitle_page.dart';
 import '../platform.dart';
 import '../theme.dart';
 import 'controller.dart';
+import 'timing.dart';
 import 'srt_maker.dart';
 import 'tools.dart' show SubtitleSheet;
 
@@ -88,9 +89,25 @@ class _LyricsPageState extends State<LyricsPage> {
     final f = await pickSubtitle(context);
     if (f == null) return;
     try {
-      final n = await c.run('import_srt', {'path': f.path});
-      final slots = await c.lyricSlots();
-      if (mounted) toast(context, slots > 0 ? '가사 $n줄과 간주 빈 곳을 만들었습니다. [사진 → SRT 번호 지정]으로 넣으세요' : '가사 $n줄을 불러왔습니다');
+      final result = await c.run('import_srt', {'path': f.path}) as Json;
+      if (!mounted) return;
+      setState(() => _chosen = []);
+      c.deselect();
+      final n = result['lines'] as int;
+      final warning = result['warning'];
+      if (warning != null) {
+        toast(context, '가사 $n줄만 불러왔어요. $warning');
+        return;
+      }
+      final placed = result['placed'] as int;
+      final extra = result['extra'] as int;
+      if (placed > 0) c.seek(c.project.lyrics.first['start_ms'] as int);
+      final detail = extra > 0
+          ? ' · 남은 $extra개 장면의 사진은 사진 줄로'
+          : placed < n
+          ? ' · 남은 ${n - placed}줄은 빈칸'
+          : '';
+      toast(context, placed == 0 ? '가사 $n줄과 간주 빈 곳을 만들었습니다. [사진 → SRT 번호 지정]으로 넣으세요' : '가사 $n줄에 $placed개 장면을 맞췄어요$detail');
     } on EngineError catch (e) {
       if (mounted) toast(context, 'SRT를 읽지 못했습니다: ${e.message}');
     }
@@ -120,10 +137,11 @@ class _LyricsPageState extends State<LyricsPage> {
   }
 
   Future<void> _sync() async {
-    final r = await c.tryRun('sync_lyrics', {}, (e) => toast(context, e)) as Json?;
-    if (r == null || !mounted) return;
-    final left = r['lyrics_left'] as int;
-    toast(context, left > 0 ? '가사 ${r['synced']}줄에 맞췄습니다. 사진이 $left장 더 있으면 끝까지 맞춥니다' : '가사에 맞춰 사진이 바뀌도록 했습니다');
+    final count = c.project.scenes.where((s) => !isEmptyScene(s)).length;
+    final placed = await c.tryRun('align_lyric_scenes', {}, (e) => toast(context, e)) as int?;
+    if (placed == null || !mounted) return;
+    c.deselect();
+    toast(context, '가사에 $placed개 장면을 맞췄어요${count > placed ? ' · 남은 사진은 사진 줄로' : ''}');
   }
 
   Future<void> _edit(int i) async {
@@ -158,6 +176,7 @@ class _LyricsPageState extends State<LyricsPage> {
           : AppBar(
               title: const Text('가사'),
               actions: [
+                if (lyrics.isNotEmpty) IconButton(tooltip: '전체 싱크', icon: const Icon(Icons.av_timer), onPressed: () => adjustSync(context, c)),
                 if (lyrics.isNotEmpty) TextButton.icon(onPressed: _saveSrt, icon: const Icon(Icons.save_alt, size: 18), label: const Text('SRT로 저장')),
                 IconButton(
                   tooltip: '자막 모양',
@@ -249,7 +268,7 @@ class _LyricsPageState extends State<LyricsPage> {
                     ),
                   ),
           ),
-          if (lyrics.isNotEmpty && c.project.scenes.isNotEmpty)
+          if (lyrics.isNotEmpty && c.project.scenes.any((s) => !isEmptyScene(s)))
             SafeArea(
               top: false,
               child: Padding(
@@ -257,7 +276,7 @@ class _LyricsPageState extends State<LyricsPage> {
                 child: SizedBox(
                   width: double.infinity,
                   height: 48,
-                  child: FilledButton.icon(onPressed: _sync, icon: const Icon(Icons.auto_fix_high), label: const Text('가사에 맞춰 사진 바꾸기')),
+                  child: FilledButton.icon(onPressed: _sync, icon: const Icon(Icons.auto_fix_high), label: const Text('첫 사진부터 SRT에 다시 맞추기')),
                 ),
               ),
             ),

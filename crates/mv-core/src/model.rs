@@ -280,6 +280,8 @@ pub struct Cell {
     /// None preserves instant visibility for existing projects.
     pub entrance: Option<CellEntrance>,
     pub entrance_order: u32,
+    /// Use the full canvas for placement and this cell only as a clip.
+    pub full_frame: bool,
     pub fit: Fit,
     /// Extra zoom on top of the fit, 1.0 = none.
     pub zoom: f32,
@@ -300,6 +302,7 @@ impl Default for Cell {
             media: None,
             entrance: None,
             entrance_order: 0,
+            full_frame: false,
             fit: Fit::Cover,
             zoom: 1.0,
             pan_x: 0.0,

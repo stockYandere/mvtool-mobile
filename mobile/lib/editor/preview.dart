@@ -239,13 +239,14 @@ class _PreviewState extends State<Preview> {
       _throttle.send('set_overlay', {'overlay': e});
     } else if (_drag == _Drag.cell) {
       final cell = (e['cells'] as List)[c.cell!] as Json;
-      final r = _cellRect() ?? [0, 0, 1, 1];
+      final r = cell['full_frame'] == true ? <double>[0, 0, 1, 1] : _cellRect() ?? [0, 0, 1, 1];
       final startCell = (start['cells'] as List)[c.cell!] as Json;
       final zoom = ((startCell['zoom'] as num) * d.scale).clamp(1.0, 5.0);
       cell['zoom'] = zoom;
       // Dragging right shows more of the left side.
       cell['pan_x'] = ((cell['pan_x'] as num) - dx / r[2] * 2 / zoom).clamp(-1.0, 1.0);
       cell['pan_y'] = ((cell['pan_y'] as num) - dy / r[3] * 2 / zoom).clamp(-1.0, 1.0);
+      syncFraming(e, cell);
       _throttle.send('set_scene', {'index': c.scene, 'scene': e});
     }
   }

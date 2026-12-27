@@ -356,12 +356,37 @@ impl Project {
         }
     }
 
+    /// A single photograph viewed through independently timed windows.
+    pub fn split_photo(&mut self, index: usize, template: Template) -> Result<(), String> {
+        let scene = self.scenes.get_mut(index).ok_or("장면이 없습니다")?;
+        let mut source = scene.cells.iter().find(|c| c.media.is_some()).cloned().ok_or("사진이 없습니다")?;
+        if scene.cells.iter().any(|c| c.media.is_some() && c.media != source.media) {
+            return Err("한 장의 사진을 선택해 주세요".into());
+        }
+        scene.template = template;
+        scene.ratio = template.default_ratio();
+        scene.regions.clear();
+        scene.region_fill_initialized = true;
+        source.full_frame = template != Template::Single;
+        source.entrance = None;
+        source.entrance_order = 0;
+        scene.cells = vec![source; template.cell_count()];
+        Ok(())
+    }
+
     /// Changes a scene's template, keeping its pictures in order. Pictures that no
     /// longer fit move into new scenes right after it, so nothing is lost.
     pub fn set_template(&mut self, index: usize, template: Template) {
         let Some(scene) = self.scenes.get_mut(index) else { return };
         if scene.template != template {
             scene.ratio = template.default_ratio();
+        }
+        // Multiple windows on a single photograph are one source on relayout.
+        if scene.cells.iter().all(|c| c.full_frame) {
+            scene.cells.truncate(1);
+        }
+        for c in &mut scene.cells {
+            c.full_frame = false;
         }
         scene.template = template;
         scene.regions.clear();
@@ -424,6 +449,13 @@ impl Project {
         // A replaced picture keeps the cell's framing; an empty cell starts fresh.
         let motion = self.settings.default_motion;
         scene.cells[cell] = match scene.cells[cell].media {
+            Some(_) if scene.cells[cell].full_frame => Cell {
+                media: Some(media),
+                motion,
+                entrance: scene.cells[cell].entrance,
+                entrance_order: scene.cells[cell].entrance_order,
+                ..Cell::default()
+            },
             Some(_) => Cell { media: Some(media), ..scene.cells[cell].clone() },
             None => Cell {
                 media: Some(media),

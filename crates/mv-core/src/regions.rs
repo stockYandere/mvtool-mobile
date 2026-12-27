@@ -301,6 +301,9 @@ impl Project {
 }
 
 fn fill_region_cell(cell: &mut Cell) {
+    if cell.full_frame {
+        return;
+    }
     cell.fit = Fit::Cover;
     cell.zoom = 1.0;
     cell.pan_x = 0.0;

@@ -392,9 +392,11 @@ impl Renderer {
                 continue;
             }
             let Some(img) = cell.media.and_then(|id| images.image(id)) else { continue };
-            let motion = cell.motion.resolve(scene_index, ci);
+            let motion = cell.motion.resolve(scene_index, if cell.full_frame { 0 } else { ci });
             let region = scene.regions.get(ci);
-            let frame = if let Some(region) = region.filter(|_| cell.fit == Fit::Contain) {
+            let frame = if cell.full_frame {
+                mv_core::Rect::new(0.0, 0.0, w, h)
+            } else if let Some(region) = region.filter(|_| cell.fit == Fit::Contain) {
                 let (iw, ih) = if cell.rotate % 2 == 1 { (img.height(), img.width()) } else { (img.width(), img.height()) };
                 let aspect = iw as f32 / ih as f32 * h / w;
                 let mut key = vec![aspect.to_bits()];
@@ -433,7 +435,7 @@ impl Renderer {
             };
             let mask = clip.map(|path| {
                 let mut mask = tiny_skia::Mask::new(target.width(), target.height()).expect("same size");
-                mask.fill_path(&path, tiny_skia::FillRule::Winding, true, Transform::identity());
+                mask.fill_path(&path, tiny_skia::FillRule::Winding, !cell.full_frame, Transform::identity());
                 mask
             });
             target.fill_rect(visible, &paint, Transform::identity(), mask.as_ref());
@@ -760,5 +762,38 @@ mod tests {
         let f = Renderer::new().frame(&p, &ImageCache::new(10), 500, 640, 360, Quality::High);
         let white = (0..640).flat_map(|x| (240..360).map(move |y| (x, y))).filter(|&(x, y)| px(&f, x, y).0 > 220).count();
         assert!(white > 100, "subtitle pixels: {white}");
+    }
+    #[test]
+    fn one_photo_reassembles_in_every_layout_and_curved_masks() {
+        use mv_core::{CellEntrance, Point};
+        let mut p = Project::new(160, 90);
+        p.settings.default_motion = Motion::None;
+        let id = p.add_media("a", "a", MediaKind::Image, None);
+        p.insert_images(0, &[id], Template::Single);
+        let mut picture = Pixmap::new(160, 90).unwrap();
+        for (i, pixel) in picture.data_mut().chunks_exact_mut(4).enumerate() {
+            pixel.copy_from_slice(&[(i % 160) as u8, (i / 160) as u8, 205, 255]);
+        }
+        let cache = ImageCache::new(160);
+        cache.insert(id, Arc::new(picture));
+        let renderer = Renderer::new();
+        for quality in [Quality::Fast, Quality::High] {
+            let frame = |p: &Project| renderer.frame(p, &cache, 100, 160, 90, quality);
+            p.split_photo(0, Template::Single).unwrap();
+            let expected = frame(&p);
+            for t in Template::ALL {
+                p.split_photo(0, t).unwrap();
+                assert!(frame(&p).data() == expected.data(), "{t:?}");
+            }
+            p.split_photo(0, Template::Rows2).unwrap();
+            p.scenes[0].cells[1].entrance = Some(CellEntrance { start_ms: Some(500), fade_ms: Some(0) });
+            let partial = frame(&p);
+            assert_eq!(px(&partial, 50, 20), px(&expected, 50, 20));
+            assert_eq!(px(&partial, 50, 80), (0, 0, 0));
+            p.split_photo(0, Template::Single).unwrap();
+            p.scenes[0].cells[0].full_frame = true;
+            p.draw_split(0, 0, &[Point { x: 0., y: 0.3 }, Point { x: 0.5, y: 0.8 }, Point { x: 1., y: 0.3 }]).unwrap();
+            assert!(frame(&p).data() == expected.data(), "curved");
+        }
     }
 }

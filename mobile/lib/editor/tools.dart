@@ -7,6 +7,7 @@ import '../model.dart';
 import '../platform.dart';
 import '../theme.dart';
 import 'controller.dart';
+import 'timing.dart';
 import 'draw_layout.dart';
 import 'font_sheet.dart';
 import 'photo_order.dart';
@@ -132,7 +133,7 @@ class Tools {
     last.dispose();
     if (range == null || !context.mounted) return;
     final count = range.$2 - range.$1 + 1;
-    final picked = await pickPhotos(context, title: 'SRT ${range.$1 + 1}~${range.$2 + 1}번 · $count장');
+    final picked = await pickPhotos(context, requiredCount: count, title: 'SRT ${range.$1 + 1}~${range.$2 + 1}번 · $count장');
     if (picked.isEmpty) return;
     if (picked.length != count) {
       if (context.mounted) toast(context, '$count장이 필요합니다. ${picked.length}장을 선택해 배치하지 않았습니다');
@@ -400,6 +401,10 @@ class Tools {
     final ms = p.scenes[i]['duration_ms'] as int;
     final start = p.sceneStart(i);
     final room = i + 1 < p.scenes.length ? ms + (p.scenes[i + 1]['duration_ms'] as int) - 100 : 30000;
+    if (room < 100) {
+      _error('두 장면의 합이 0.2초보다 짧아 길이를 나눌 수 없어요');
+      return;
+    }
     await c.checkpoint();
     if (!context.mounted) return;
     await showSliderSheet(context, i + 1 < p.scenes.length ? '길이 (다음 장면과 나눔)' : '길이', ms / 1000, 0.1, room / 1000, (v) => '${v.toStringAsFixed(1)}초', (
@@ -412,7 +417,12 @@ class Tools {
   Future<void> sceneTemplate() async {
     final i = _scene;
     if (i == null) return;
-    final t = await pickTemplate(context, '이 장면 배치', allowDrawing: true);
+    final source = (c.project.scenes[i]['cells'] as List).cast<Json>().where((x) => x['media'] != null).toList();
+    final shared = source.isNotEmpty && source.every((cell) => cell['full_frame'] == true && cell['media'] == source.first['media']);
+    final onePhoto = ValueNotifier<bool>(shared);
+    final t = await pickTemplate(context, '이 장면 배치', allowDrawing: true, onePhoto: source.length == 1 || shared ? onePhoto : null);
+    final full = onePhoto.value;
+    onePhoto.dispose();
     if (t == null) return;
     if (t == '__draw') {
       if (!context.mounted) return;
@@ -423,9 +433,15 @@ class Tools {
         PageRouteBuilder(
           transitionDuration: Duration.zero,
           reverseTransitionDuration: Duration.zero,
-          pageBuilder: (_, _, _) => DrawLayoutPage(c: c, scene: i, initialCell: c.cell ?? 0),
+          pageBuilder: (_, _, _) => DrawLayoutPage(c: c, scene: i, initialCell: c.cell ?? 0, fullFrame: full),
         ),
       );
+      if (full && context.mounted && sceneRegions(c.project.scenes[i]).length > 1) c.openEntrances();
+      return;
+    }
+    if (full) {
+      await _run('set_template', {'index': i, 'template': t, 'full_frame': true});
+      if (context.mounted && t != 'Single') c.openEntrances();
       return;
     }
     await _run('set_template', {'index': i, 'template': t});
@@ -440,7 +456,7 @@ class Tools {
           mainAxisSize: MainAxisSize.min,
           children: [
             const _SheetTitle('빈 칸 채우기'),
-            ListTile(leading: const Icon(Icons.photo_library_outlined), title: const Text('갤러리에서 사진 고르기'), onTap: () => Navigator.pop(context, 'gallery')),
+            ListTile(leading: const Icon(Icons.photo_library_outlined), title: const Text('다른 사진 고르기'), onTap: () => Navigator.pop(context, 'gallery')),
             if (hasNext)
               ListTile(
                 leading: const Icon(Icons.low_priority),
@@ -470,6 +486,8 @@ class Tools {
     if (i == null) return;
     final s = copyJson(c.project.scenes[i]);
     change(s);
+    final cells = (s['cells'] as List).cast<Json>();
+    if (c.cell != null && c.cell! < cells.length) syncFraming(s, cells[c.cell!]);
     await _run('set_scene', {'index': i, 'scene': s, 'history': history});
   }
 
@@ -864,6 +882,7 @@ class Tools {
       case Sel.lyric:
         return [
           ToolItem(Icons.edit_outlined, '수정', editLyric),
+          if (c.project.lyrics.isNotEmpty || c.project.scenes.isNotEmpty) ToolItem(Icons.av_timer, '전체 싱크', () => adjustSync(context, c)),
           ToolItem(Icons.first_page, '여기서 시작', lyricStartHere),
           ToolItem(Icons.last_page, '여기서 끝', lyricEndHere),
           ToolItem(Icons.text_fields, '자막 모양', subtitleStyle),
@@ -875,6 +894,7 @@ class Tools {
           ToolItem(Icons.add_photo_alternate_outlined, '사진', addPhotos),
           ToolItem(Icons.music_note_outlined, '음악', addMusic),
           ToolItem(Icons.lyrics_outlined, '가사', openLyrics),
+          if (c.project.lyrics.isNotEmpty || c.project.scenes.isNotEmpty) ToolItem(Icons.av_timer, '전체 싱크', () => adjustSync(context, c)),
           ToolItem(Icons.auto_fix_high, '자동 맞춤', autoSync, enabled: c.project.scenes.isNotEmpty),
           ToolItem(Icons.dashboard_outlined, '배치', regroupAll, enabled: c.project.scenes.isNotEmpty),
           ToolItem(Icons.swap_horiz, '순서', () => openPhotoOrder(context, c), enabled: c.project.scenes.isNotEmpty),
@@ -986,42 +1006,55 @@ Future<String?> pickChoice(BuildContext context, String title, Map<String, Strin
   );
 }
 
-Future<String?> pickTemplate(BuildContext context, String title, {bool allowDrawing = false}) {
+Future<String?> pickTemplate(BuildContext context, String title, {bool allowDrawing = false, ValueNotifier<bool>? onePhoto}) {
   return showModalBottomSheet<String>(
     context: context,
+    isScrollControlled: true,
     builder: (context) => SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _SheetTitle(title),
-          if (allowDrawing)
-            ListTile(
-              leading: const Icon(Icons.draw_outlined),
-              title: const Text('그리기'),
-              subtitle: const Text('직선·대각선·곡선으로 계속 나누기'),
-              onTap: () => Navigator.pop(context, '__draw'),
-            ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-            child: Wrap(
-              spacing: 14,
-              runSpacing: 14,
-              children: [
-                for (final t in templates.keys)
-                  InkWell(
-                    onTap: () => Navigator.pop(context, t),
-                    child: Column(
-                      children: [
-                        SizedBox(width: 54, height: 54, child: CustomPaint(painter: _TemplateIcon(t))),
-                        const SizedBox(height: 4),
-                        Text(templates[t]!, style: const TextStyle(fontSize: 11)),
-                      ],
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _SheetTitle(title),
+            if (onePhoto != null)
+              ValueListenableBuilder<bool>(
+                valueListenable: onePhoto,
+                builder: (_, value, _) => SwitchListTile(
+                  title: const Text('현재 사진 한 장으로 나누기'),
+                  subtitle: const Text('원본 구도 그대로 조각별로 등장'),
+                  value: value,
+                  onChanged: (v) => onePhoto.value = v,
+                ),
+              ),
+            if (allowDrawing)
+              ListTile(
+                leading: const Icon(Icons.draw_outlined),
+                title: const Text('그리기'),
+                subtitle: const Text('직선·대각선·곡선으로 계속 나누기'),
+                onTap: () => Navigator.pop(context, '__draw'),
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: Wrap(
+                spacing: 14,
+                runSpacing: 14,
+                children: [
+                  for (final t in templates.keys)
+                    InkWell(
+                      onTap: () => Navigator.pop(context, t),
+                      child: Column(
+                        children: [
+                          SizedBox(width: 54, height: 54, child: CustomPaint(painter: _TemplateIcon(t))),
+                          const SizedBox(height: 4),
+                          Text(templates[t]!, style: const TextStyle(fontSize: 11)),
+                        ],
+                      ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     ),
   );
@@ -1093,10 +1126,7 @@ Future<Json?> pickTransition(BuildContext context, Json current, String title, {
               padding: const EdgeInsets.all(16),
               child: SizedBox(
                 width: double.infinity,
-                child: FilledButton(
-                  onPressed: () => Navigator.pop(context, {'kind': kind, 'duration_ms': ms.round()}),
-                  child: Text(applyLabel),
-                ),
+                child: FilledButton(onPressed: () => Navigator.pop(context, {'kind': kind, 'duration_ms': ms.round()}), child: Text(applyLabel)),
               ),
             ),
           ],

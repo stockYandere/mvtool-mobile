@@ -12,7 +12,8 @@ import 'region_paths.dart';
 /// Live layout editor. Each successful stroke is one normal undoable edit.
 /// Tapping changes the active region; drawing splits only that region again.
 class DrawLayoutPage extends StatefulWidget {
-  const DrawLayoutPage({super.key, required this.c, required this.scene, this.initialCell = 0});
+  const DrawLayoutPage({super.key, required this.c, required this.scene, this.initialCell = 0, this.fullFrame = false});
+  final bool fullFrame;
   final EditorController c;
   final int scene;
   final int initialCell;
@@ -139,13 +140,14 @@ class _DrawLayoutPageState extends State<DrawLayoutPage> {
     final next = copyJson(start);
     final source = (start['cells'] as List)[active] as Json;
     final cell = (next['cells'] as List)[active] as Json;
-    final r = sceneRects(start)[active];
+    final r = source['full_frame'] == true ? <double>[0, 0, 1, 1] : sceneRects(start)[active];
     final delta = _norm(d.localFocalPoint - photoOrigin);
     final zoom = (((source['zoom'] as num?)?.toDouble() ?? 1) * d.scale).clamp(1.0, 5.0);
-    cell['fit'] = 'Cover';
+    if (source['full_frame'] != true) cell['fit'] = 'Cover';
     cell['zoom'] = zoom;
     cell['pan_x'] = (((source['pan_x'] as num?)?.toDouble() ?? 0) - delta.dx / r[2] * 2 / zoom).clamp(-1.0, 1.0);
     cell['pan_y'] = (((source['pan_y'] as num?)?.toDouble() ?? 0) - delta.dy / r[3] * 2 / zoom).clamp(-1.0, 1.0);
+    syncFraming(next, cell);
     if (!photoChanged) photoCheckpoint = c.checkpoint();
     photoChanged = true;
     photoPending = next;
@@ -242,6 +244,7 @@ class _DrawLayoutPageState extends State<DrawLayoutPage> {
       await c.run('draw_split', {
         'scene': widget.scene,
         'cell': active,
+        'full_frame': widget.fullFrame,
         'stroke': [
           for (final p in points) {'x': p.dx, 'y': p.dy},
         ],
@@ -383,7 +386,10 @@ class _DrawLayoutPageState extends State<DrawLayoutPage> {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Text(
-                    error ?? '사진 바깥에서 시작해도 가장자리에 붙어요. 각 도형은 사진으로 꽉 채워져요. 사진 조정에서 위치·확대를 바꾸세요. 완료 후 영역을 눌러 사진을 바꿀 수 있어요.',
+                    error ??
+                        (widget.fullFrame
+                            ? '완료를 누르면 각 조각의 등장 시간을 음악에 맞춰 찍을 수 있어요.'
+                            : '사진 바깥에서 시작해도 가장자리에 붙어요. 각 도형은 사진으로 꽉 채워져요. 사진 조정에서 위치·확대를 바꾸세요. 완료 후 영역을 눌러 사진을 바꿀 수 있어요.'),
                     style: TextStyle(fontSize: 12, color: error == null ? Colors.white70 : Colors.orange),
                   ),
                 ),

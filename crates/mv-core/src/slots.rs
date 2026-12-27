@@ -179,6 +179,117 @@ impl Project {
         Ok(photos.len())
     }
 
+    /// Rebuild the track from cue boundaries in one undoable operation. A
+    /// composed scene stays together. Unused images return via sync_photo_tray.
+    pub fn align_lyric_scenes(&mut self) -> Result<usize, String> {
+        if self.lyrics.is_empty() {
+            return Err("가사를 먼저 넣어 주세요".into());
+        }
+        if self.lyrics.iter().any(|l| l.end_ms <= l.start_ms) || self.lyrics.windows(2).any(|w| w[0].end_ms > w[1].start_ms) {
+            return Err("겹치는 자막은 사진을 한 장씩 배치할 수 없어요".into());
+        }
+        let mut photos = std::mem::take(&mut self.scenes).into_iter().filter(|s| !s.is_empty());
+        self.lyric_slots();
+        let mut time = 0;
+        let mut placed = 0;
+        for slot in &mut self.scenes {
+            let duration = slot.duration_ms;
+            if self.lyrics.get(placed).is_some_and(|l| l.start_ms == time) {
+                let Some(mut scene) = photos.next() else { break };
+                if duration < scene.duration_ms {
+                    for cell in &mut scene.cells {
+                        if let Some(e) = &mut cell.entrance
+                            && let Some(start) = &mut e.start_ms
+                            && *start >= 0
+                        {
+                            *start = ((*start as u128 * duration as u128 / scene.duration_ms as u128) as i64).min(duration as i64 - 1);
+                        }
+                    }
+                }
+                scene.duration_ms = duration;
+                *slot = scene;
+                placed += 1;
+            }
+            time += duration;
+        }
+        Ok(placed)
+    }
+
+    /// Move visual edits relative to the fixed soundtrack. Only the part
+    /// before time zero is cropped, never erase a whole photo or cue.
+    pub fn shift_visuals(&mut self, delta: i64) -> Result<(), String> {
+        if delta == 0 {
+            return Ok(());
+        }
+        let cut = if delta < 0 { delta.unsigned_abs() } else { 0 };
+        if self.lyrics.iter().any(|l| l.end_ms <= cut) || self.overlays.iter().any(|o| o.end_ms <= cut) {
+            return Err("자막이나 레이어가 통째로 사라져요. 더 조금만 당겨 주세요".into());
+        }
+        let mut remaining = cut;
+        let mut skip = 0;
+        for s in &self.scenes {
+            if s.duration_ms > remaining {
+                break;
+            }
+            if !s.is_empty() {
+                return Err("첫 사진이 통째로 사라져요. 더 조금만 당겨 주세요".into());
+            }
+            remaining -= s.duration_ms;
+            skip += 1;
+        }
+        if delta > 0 {
+            if let Some(head) = self.scenes.first_mut().filter(|s| s.is_empty()) {
+                head.duration_ms += delta as u64;
+            } else {
+                let mut gap = self.empty_slot(delta as u64);
+                gap.duration_ms = delta as u64;
+                self.scenes.insert(0, gap);
+            }
+        } else {
+            self.scenes.drain(..skip);
+            if remaining > 0
+                && let Some(head) = self.scenes.first_mut()
+            {
+                for cell in &mut head.cells {
+                    if let Some(e) = &mut cell.entrance
+                        && let Some(t) = &mut e.start_ms
+                    {
+                        *t = t.saturating_sub(remaining as i64);
+                    }
+                }
+                head.duration_ms -= remaining;
+            }
+        }
+        for l in &mut self.lyrics {
+            l.start_ms = l.start_ms.saturating_add_signed(delta);
+            l.end_ms = l.end_ms.saturating_add_signed(delta);
+        }
+        for o in &mut self.overlays {
+            o.start_ms = o.start_ms.saturating_add_signed(delta);
+            o.end_ms = o.end_ms.saturating_add_signed(delta);
+        }
+        // Export takes its duration from scenes. Keep the complete audio and
+        // the last cue, absorbing a delay in unused outro time when possible.
+        let audio_end = self.audio_range().map_or(0, |(_, end)| end);
+        let required = self.lyrics.iter().map(|l| l.end_ms).chain(self.overlays.iter().map(|o| o.end_ms)).fold(audio_end, u64::max);
+        let total = self.total_ms();
+        if total < required {
+            let mut gap = self.empty_slot(required - total);
+            gap.duration_ms = required - total;
+            self.scenes.push(gap);
+        } else if delta > 0
+            && audio_end > 0
+            && total > required
+            && let Some(last) = self.scenes.last_mut().filter(|s| s.is_empty())
+        {
+            last.duration_ms = last.duration_ms.saturating_sub((total - required).min(delta as u64));
+            if last.duration_ms == 0 {
+                self.scenes.pop();
+            }
+        }
+        Ok(())
+    }
+
     /// A song imported after the photos still gets an independent outro slot.
     pub fn extend_lyric_timeline(&mut self) {
         if self.lyrics.is_empty() {
@@ -329,5 +440,38 @@ mod tests {
         assert_eq!(p.fill_gap(2, &more[1..]), 2..4);
         assert_eq!(durations(&p), [2000, 2000, 500, 500, 2000, 1000, 1500], "the gap's time shared");
         assert_eq!(p.lyric_slots(), 0, "never over photos");
+    }
+    #[test]
+    fn photos_first_align_and_shift_preserving_the_song() {
+        let mut p = Project::new(100, 100);
+        let song = p.add_media("song", "song", MediaKind::Audio, Some(8000));
+        p.set_audio(song);
+        let ids = photos(&mut p, 2);
+        p.insert_images(0, &ids, Template::Single);
+        p.scenes[0].cells[0].zoom = 1.7;
+        p.lyrics = vec![
+            Lyric { start_ms: 200, end_ms: 2500, text: "a".into() },
+            Lyric { start_ms: 2530, end_ms: 5000, text: "b".into() },
+            Lyric { start_ms: 6000, end_ms: 6500, text: "c".into() },
+        ];
+        assert_eq!(p.align_lyric_scenes(), Ok(2));
+        assert_eq!(durations(&p), [200, 2300, 30, 2470, 1000, 500, 1500]);
+        assert_eq!(p.scenes[1].cells[0].zoom, 1.7);
+        assert_eq!(p.scenes[3].cells[0].media, Some(ids[1]));
+        assert!(p.scenes[5].is_empty());
+        let audio = p.audio.clone();
+        p.shift_visuals(110).unwrap();
+        assert_eq!(p.scene_start_ms(3), 2640);
+        assert_eq!(p.lyrics[1].start_ms, 2640);
+        assert_eq!(p.total_ms(), 8000);
+        p.shift_visuals(-410).unwrap();
+        assert_eq!(p.lyrics[0].start_ms, 0);
+        assert_eq!(p.scene_start_ms(2), 2230);
+        assert_eq!(p.lyrics[1].start_ms, 2230);
+        assert_eq!(p.audio, audio);
+        assert_eq!(p.total_ms(), 8000);
+        let before = p.clone();
+        assert!(p.shift_visuals(-3000).is_err());
+        assert_eq!(p, before);
     }
 }
