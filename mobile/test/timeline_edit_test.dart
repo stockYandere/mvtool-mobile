@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mvtool/editor/controller.dart';
-import 'package:mvtool/editor/lyrics_page.dart';
 import 'package:mvtool/editor/timeline.dart';
 import 'package:mvtool/editor/timeline_snap.dart';
 import 'package:mvtool/editor/tools.dart';
@@ -35,11 +34,6 @@ class _Recorder implements Engine {
   @override
   Future<Json> call(String op, [Map<String, Object?> args = const {}]) async {
     calls.add((op, copyJson(args)));
-    if (op == 'join_short_gaps') {
-      return {
-        'result': {'joined': 1, 'filled': 1},
-      };
-    }
     return {'result': null};
   }
 
@@ -90,30 +84,6 @@ void main() {
     expect(move.resolve(1504, .05, length: 501), (time: 1499, guide: 2000));
   });
 
-  testWidgets('repair an existing SRT gap without reimporting or realigning photos', (tester) async {
-    tester.view.physicalSize = const Size(360, 760);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    final engine = _Recorder();
-    final p = _fixture();
-    p.lyrics.addAll([
-      {'start_ms': 0, 'end_ms': 2000, 'text': 'A'},
-      {'start_ms': 2200, 'end_ms': 4200, 'text': 'B'},
-    ]);
-    p.scenes[1]['cells'] = <Json>[];
-    p.scenes[1]['duration_ms'] = 200;
-    final c = EditorController(engine, Directory.systemTemp, p);
-    addTearDown(c.dispose);
-    c.select(Sel.scene, scene: 1);
-    await tester.pumpWidget(MaterialApp(home: LyricsPage(c: c)));
-    await tester.tap(find.text('짧은 공백 잇기'));
-    await tester.pumpAndSettle();
-    expect(engine.calls.single.$1, 'join_short_gaps');
-    expect(c.sel, Sel.none);
-    expect(find.text('자막 1곳 연결 · 사진 빈칸 1개 정리'), findsOneWidget);
-  });
-
   testWidgets('selection gates transitions and the single action writes only the incoming scene', (tester) async {
     final engine = _Recorder();
     final c = EditorController(engine, Directory.systemTemp, _fixture());
@@ -155,6 +125,61 @@ void main() {
     await tester.tap(find.text('전체 적용'));
     await tester.pumpAndSettle();
     expect(engine.calls.map((e) => e.$1), ['set_scene', 'set_scenes', 'set_all_transitions']);
+  });
+
+  for (final left in [false, true]) {
+    testWidgets('hold then push across an empty slot on the ${left ? 'left' : 'right'} without lifting', (tester) async {
+      final engine = _Recorder();
+      final p = _fixture();
+      p.scenes[1]['cells'] = <Json>[];
+      p.scenes[1]['duration_ms'] = 200;
+      final c = EditorController(engine, Directory.systemTemp, p);
+      addTearDown(c.dispose);
+      c.select(Sel.scene, scene: left ? 2 : 0);
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: Timeline(c: c, onAddPhotos: () {}, onFillGap: (_) {}))));
+      final origin = tester.getTopLeft(find.byType(Timeline));
+      final mid = tester.getSize(find.byType(Timeline)).width / 2;
+      final finger = await tester.startGesture(origin + Offset(mid + (left ? 118 : 92), 50));
+      Future<void> push(double dx) async {
+        await finger.moveBy(Offset(left ? -dx : dx, 0));
+        await tester.pump();
+      }
+      await push(28);
+      await push(3);
+      expect(engine.calls.last.$1, 'move_cut');
+      expect(engine.calls.last.$2['t'], 2100);
+      expect(engine.calls.where((op) => op.$1 == 'absorb_gap'), isEmpty);
+      await push(24);
+      await push(48);
+      await finger.up();
+      await tester.pump();
+      expect(engine.calls.where((op) => op.$1 == 'checkpoint'), hasLength(1));
+      expect(engine.calls.last.$1, 'absorb_gap');
+      expect(engine.calls.last.$2, {'photo_id': left ? 3 : 1, 'gap_id': 2, 'history': false});
+      expect(engine.calls.where((op) => op.$1 == 'absorb_gap'), hasLength(1));
+    });
+  }
+
+  testWidgets('pulling back after contact cancels the gap removal', (tester) async {
+    final engine = _Recorder();
+    final p = _fixture();
+    p.scenes[1]['cells'] = <Json>[];
+    p.scenes[1]['duration_ms'] = 50;
+    final c = EditorController(engine, Directory.systemTemp, p);
+    addTearDown(c.dispose);
+    c.select(Sel.scene, scene: 0);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Timeline(c: c, onAddPhotos: () {}, onFillGap: (_) {}))));
+    final origin = tester.getTopLeft(find.byType(Timeline));
+    final mid = tester.getSize(find.byType(Timeline)).width / 2;
+    final finger = await tester.startGesture(origin + Offset(mid + 92, 50));
+    for (final dx in [30.0, 4.0, -60.0, 32.0]) {
+      await finger.moveBy(Offset(dx, 0));
+      await tester.pump();
+    }
+    await finger.up();
+    await tester.pump();
+    expect(engine.calls.last.$2['t'], 2000);
+    expect(engine.calls.where((op) => op.$1 == 'absorb_gap'), isEmpty);
   });
 
   testWidgets('dragging a photo handle aligns it to a non-round caption end', (tester) async {

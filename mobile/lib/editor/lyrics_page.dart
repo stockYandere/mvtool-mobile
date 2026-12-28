@@ -94,11 +94,9 @@ class _LyricsPageState extends State<LyricsPage> {
       setState(() => _chosen = []);
       c.deselect();
       final n = result['lines'] as int;
-      final joined = result['joined'] as int;
-      final summary = '가사 $n줄${joined > 0 ? ' · 공백 $joined곳 연결' : ''}';
       final warning = result['warning'];
       if (warning != null) {
-        toast(context, '$summary · $warning');
+        toast(context, '가사 $n줄만 불러왔어요. $warning');
         return;
       }
       final placed = result['placed'] as int;
@@ -109,21 +107,10 @@ class _LyricsPageState extends State<LyricsPage> {
           : placed < n
           ? ' · 남은 ${n - placed}줄은 빈칸'
           : '';
-      toast(context, placed == 0 ? '$summary · [사진 → SRT 번호 지정]으로 넣으세요' : '$summary · 장면 $placed개 배치$detail');
+      toast(context, placed == 0 ? '가사 $n줄과 간주 빈 곳을 만들었습니다. [사진 → SRT 번호 지정]으로 넣으세요' : '가사 $n줄에 $placed개 장면을 맞췄어요$detail');
     } on EngineError catch (e) {
       if (mounted) toast(context, 'SRT를 읽지 못했습니다: ${e.message}');
     }
-  }
-
-  Future<void> _joinShortGaps() async {
-    final result = await c.tryRun('join_short_gaps', {}, (e) {
-      if (mounted) toast(context, e);
-    }) as Json?;
-    if (!mounted || result == null) return;
-    final joined = result['joined'] as int;
-    final filled = result['filled'] as int;
-    if (joined > 0) c.deselect();
-    toast(context, joined == 0 ? '1초 이하의 자막 공백이 없어요' : '자막 $joined곳 연결 · 사진 빈칸 $filled개 정리');
   }
 
   Future<void> _makeSrt() async {
@@ -222,18 +209,6 @@ class _LyricsPageState extends State<LyricsPage> {
               ],
             ),
           ),
-          if (lyrics.length > 1 && _chosen.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                children: [
-                  const Expanded(
-                    child: Text('1초 이하 · 앞 자막과 사진 연장', style: TextStyle(fontSize: 12, color: Colors.white70)),
-                  ),
-                  TextButton(onPressed: _joinShortGaps, child: const Text('짧은 공백 잇기')),
-                ],
-              ),
-            ),
           Expanded(
             child: lyrics.isEmpty
                 ? const Center(

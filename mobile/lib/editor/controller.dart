@@ -111,6 +111,10 @@ class EditorController extends ChangeNotifier {
     final p = reply['project'];
     if (p is Json) {
       final hadAudio = project.audioMedia()?['path'];
+      // Removing the left-hand gap shifts the selected photo one slot.
+      if (op == 'absorb_gap' && selectedScene?['id'] == args['photo_id'] && reply['result'] is int) {
+        scene = reply['result'] as int;
+      }
       project = p;
       if (reply.containsKey('can_undo')) {
         canUndo = reply['can_undo'] as bool;
@@ -524,7 +528,7 @@ class EditorController extends ChangeNotifier {
     final empty = project.scenes.where(isEmptyScene).length;
     switch (sel) {
       case Sel.scene:
-        return selectedScene != null && isEmptyScene(selectedScene!) ? '빈 곳 · [사진 넣기]로 채우거나 [빈 곳 없애기]' : '흰 손잡이를 끌면 옆 사진과 길이를 나눠요 · 미리보기에서 끌어 위치 조정';
+        return selectedScene != null && isEmptyScene(selectedScene!) ? '빈 곳 · [사진 넣기]로 채우거나 [빈 곳 없애기]' : '흰 손잡이로 길이 조절 · 빈칸 끝에서 더 밀면 제거';
       case Sel.range:
         return '전체 선택·삭제 또는 길게 누른 채 끌어 범위를 선택하세요';
       case Sel.audio:

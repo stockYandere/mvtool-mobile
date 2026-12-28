@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use crate::model::{MIN_SCENE_MS, MediaId, Project, Scene, Transition};
+use crate::model::{MIN_SCENE_MS, MediaId, Project, Scene, SceneId, Transition};
 use crate::template::Template;
 
 impl Scene {
@@ -51,11 +51,28 @@ impl Project {
             self.scenes[n - 1].duration_ms = t.saturating_sub(start).max(MIN_SCENE_MS);
             return true;
         }
-        let end = start + self.scenes[cut - 1].duration_ms + self.scenes[cut].duration_ms;
-        let t = t.clamp(start + MIN_SCENE_MS, end.saturating_sub(MIN_SCENE_MS).max(start + MIN_SCENE_MS));
+        let left = self.scenes[cut - 1].duration_ms;
+        let right = self.scenes[cut].duration_ms;
+        let end = start + left + right;
+        // SRT slots may already be shorter than the ordinary trim minimum.
+        // Never manufacture time or move the cut backwards at the stop.
+        let t = t.clamp(start + left.min(MIN_SCENE_MS), end - right.min(MIN_SCENE_MS));
         self.scenes[cut - 1].duration_ms = t - start;
-        self.scenes[cut].duration_ms = (end - t).max(MIN_SCENE_MS);
+        self.scenes[cut].duration_ms = end - t;
         true
+    }
+
+    /// A deliberate push past a trim stop absorbs only the adjacent empty
+    /// slot. Match both IDs so a delayed gesture cannot consume a new neighbor.
+    pub fn absorb_gap(&mut self, photo_id: SceneId, gap_id: SceneId) -> Option<usize> {
+        let photo = self.scenes.iter().position(|s| s.id == photo_id && !s.is_empty())?;
+        let gap = self.scenes.iter().position(|s| s.id == gap_id && s.is_empty())?;
+        if photo.abs_diff(gap) != 1 {
+            return None;
+        }
+        self.scenes[photo].duration_ms = self.scenes[photo].duration_ms.checked_add(self.scenes[gap].duration_ms)?;
+        self.scenes.remove(gap);
+        Some(photo.min(gap))
     }
 
     /// Fills empty slot `index` with photos, one scene each, sharing its length.
@@ -354,6 +371,23 @@ mod tests {
         assert!(p.move_cut(3, 10_000));
         assert_eq!(durations(&p), [4000, 4900, 1100], "the end just changes the last one");
         assert!(!p.move_cut(0, 10));
+    }
+
+    #[test]
+    fn gap_push_never_removes_a_photo_or_a_non_neighbor() {
+        let mut p = Project::new(100, 100);
+        let ids = photos(&mut p, 4);
+        p.insert_images(0, &ids, Template::Single);
+        p.clear_scenes(&[2, 3]);
+        let before = p.clone();
+        let id = |i: usize| before.scenes[i].id;
+        assert_eq!(p.absorb_gap(id(0), id(1)), None);
+        assert_eq!(p.absorb_gap(id(0), id(2)), None);
+        assert_eq!(p.absorb_gap(id(2), id(3)), None);
+        assert_eq!(p, before);
+        assert_eq!(p.absorb_gap(id(1), id(2)), Some(1));
+        assert_eq!(durations(&p), [3000, 6000, 3000]);
+        assert_eq!(p.scenes[2], before.scenes[3]);
     }
 
     #[test]

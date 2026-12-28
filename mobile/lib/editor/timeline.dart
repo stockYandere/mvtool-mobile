@@ -71,6 +71,11 @@ class _TimelineState extends State<Timeline> {
   int? _maxMs;
   int _length = 0;
   int? _guide;
+
+  // Original IDs stay stable across the live move_cut replies.
+  ({int photo, int gap, int edge, int direction})? _gapTarget;
+  double? _heldAt;
+  static const _pushPastStop = 16.0; // logical pixels, independent of zoom
   Json? _editing;
   int _editIndex = 0;
   late final Throttle _throttle = Throttle(widget.c);
@@ -251,6 +256,8 @@ class _TimelineState extends State<Timeline> {
   void _start(ScaleStartDetails d) {
     final p = _down ?? d.localFocalPoint;
     final y = p.dy;
+    _gapTarget = null;
+    _heldAt = null;
     _zoomStart = _pxPerMs;
     _mode = _Mode.scrub;
     if (d.pointerCount > 1) return;
@@ -272,8 +279,20 @@ class _TimelineState extends State<Timeline> {
       _editIndex = _mode == _Mode.sceneEnd ? i + 1 : i;
       cut = _editIndex;
       anchor = _mode == _Mode.sceneEnd ? end : start;
-      _minMs = project.sceneStart(cut - 1) + 100;
-      if (cut < project.scenes.length) _maxMs = project.sceneStart(cut + 1) - 100;
+      final scenes = project.scenes;
+      int minimum(int index) => math.min(100, scenes[index]['duration_ms'] as int);
+      _minMs = project.sceneStart(cut - 1) + minimum(cut - 1);
+      if (cut < scenes.length) _maxMs = project.sceneStart(cut + 1) - minimum(cut);
+      final direction = _mode == _Mode.sceneEnd ? 1 : -1;
+      final other = i + direction;
+      if (other >= 0 && other < scenes.length && !isEmptyScene(scenes[i]) && isEmptyScene(scenes[other])) {
+        _gapTarget = (
+          photo: scenes[i]['id'] as int,
+          gap: scenes[other]['id'] as int,
+          edge: project.sceneStart(direction > 0 ? other + 1 : other),
+          direction: direction,
+        );
+      }
     } else if (c.sel == Sel.overlay && y >= _overlaysTop) {
       final o = c.selectedOverlay;
       if (o == null) return;
@@ -333,9 +352,39 @@ class _TimelineState extends State<Timeline> {
 
   void _finishDrag() {
     _mode = _Mode.none;
+    _gapTarget = null;
+    _heldAt = null;
     _editing = null;
     _down = null;
     if (_guide != null) setState(() => _guide = null);
+  }
+
+  /// Catch on the ordinary trim limit first. Even a fast initial swipe
+  /// has to continue past that contact point in a later pointer update.
+  bool _pushGap(int raw) {
+    final target = _gapTarget;
+    if (target == null) return false;
+    final stop = target.direction > 0 ? _maxMs! : _minMs;
+    final over = (raw - stop) * target.direction * _pxPerMs;
+    if (over < 0) {
+      if (_heldAt != null) setState(() => _heldAt = null);
+      return false;
+    }
+    if (_heldAt == null) {
+      HapticFeedback.selectionClick();
+      setState(() {
+        _heldAt = over;
+        _guide = target.edge;
+      });
+      _throttle.send('move_cut', {'cut': _editIndex, 't': stop});
+    } else if (over - _heldAt! >= _pushPastStop && (raw - target.edge) * target.direction >= 0) {
+      // The original drag checkpoint covers both trimming and removing.
+      // Ignore all further moves until lift, including over another gap.
+      _finishDrag();
+      HapticFeedback.mediumImpact();
+      _throttle.send('absorb_gap', {'photo_id': target.photo, 'gap_id': target.gap});
+    }
+    return true;
   }
 
   void _update(ScaleUpdateDetails d) {
@@ -350,6 +399,7 @@ class _TimelineState extends State<Timeline> {
       return;
     }
     final raw = _ms(d.localFocalPoint.dx) - _grabMs;
+    if (_pushGap(raw)) return;
     final result = _targets.resolve(raw, _pxPerMs, minMs: _minMs, maxMs: _maxMs, length: _length);
     if (result.guide != _guide) {
       if (result.guide != null) HapticFeedback.selectionClick();
@@ -703,6 +753,12 @@ class _TimelinePainter extends CustomPainter {
         ..strokeWidth = 2;
       canvas.drawLine(Offset(x, _ruler), Offset(x, size.height), paint);
       canvas.drawCircle(Offset(x, _ruler), 4, paint);
+      if (s._heldAt != null) {
+        final left = (x - 60).clamp(0.0, math.max(0.0, w - 120)).toDouble();
+        final box = Rect.fromLTWH(left, 0, 120, _ruler);
+        canvas.drawRRect(RRect.fromRectAndRadius(box, const Radius.circular(5)), paint);
+        _label(canvas, '더 밀면 빈칸 제거', Offset(left + 14, 3), size: 12, color: Colors.black, bold: true);
+      }
     }
   }
 
