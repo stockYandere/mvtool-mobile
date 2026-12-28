@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mvtool/editor/controller.dart';
+import 'package:mvtool/editor/lyrics_page.dart';
 import 'package:mvtool/editor/timeline.dart';
 import 'package:mvtool/editor/timeline_snap.dart';
 import 'package:mvtool/editor/tools.dart';
@@ -34,6 +35,11 @@ class _Recorder implements Engine {
   @override
   Future<Json> call(String op, [Map<String, Object?> args = const {}]) async {
     calls.add((op, copyJson(args)));
+    if (op == 'join_short_gaps') {
+      return {
+        'result': {'joined': 1, 'filled': 1},
+      };
+    }
     return {'result': null};
   }
 
@@ -82,6 +88,30 @@ void main() {
     final move = TimelineSnap(p, overlayId: 8);
     expect(move.resolve(723, .05).guide, isNull);
     expect(move.resolve(1504, .05, length: 501), (time: 1499, guide: 2000));
+  });
+
+  testWidgets('repair an existing SRT gap without reimporting or realigning photos', (tester) async {
+    tester.view.physicalSize = const Size(360, 760);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final engine = _Recorder();
+    final p = _fixture();
+    p.lyrics.addAll([
+      {'start_ms': 0, 'end_ms': 2000, 'text': 'A'},
+      {'start_ms': 2200, 'end_ms': 4200, 'text': 'B'},
+    ]);
+    p.scenes[1]['cells'] = <Json>[];
+    p.scenes[1]['duration_ms'] = 200;
+    final c = EditorController(engine, Directory.systemTemp, p);
+    addTearDown(c.dispose);
+    c.select(Sel.scene, scene: 1);
+    await tester.pumpWidget(MaterialApp(home: LyricsPage(c: c)));
+    await tester.tap(find.text('짧은 공백 잇기'));
+    await tester.pumpAndSettle();
+    expect(engine.calls.single.$1, 'join_short_gaps');
+    expect(c.sel, Sel.none);
+    expect(find.text('자막 1곳 연결 · 사진 빈칸 1개 정리'), findsOneWidget);
   });
 
   testWidgets('selection gates transitions and the single action writes only the incoming scene', (tester) async {

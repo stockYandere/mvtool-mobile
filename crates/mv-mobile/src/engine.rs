@@ -49,6 +49,48 @@ fn opt<T: DeserializeOwned>(cmd: &Value, key: &str) -> Option<T> {
     cmd.get(key).cloned().and_then(|v| serde_json::from_value(v).ok())
 }
 
+/// Mobile SRT policy. Keep cue starts and the last end intact. Return the
+/// original silent intervals so existing projects can repair just those slots.
+fn join_short_gaps(lyrics: &mut [mv_core::Lyric]) -> Vec<std::ops::Range<u64>> {
+    let mut gaps = Vec::new();
+    let mut covered_until = 0;
+    for i in 1..lyrics.len() {
+        let next = lyrics[i].start_ms;
+        let prev = &mut lyrics[i - 1];
+        covered_until = covered_until.max(prev.end_ms);
+        if prev.start_ms < prev.end_ms && prev.end_ms == covered_until && next > prev.end_ms && next - prev.end_ms <= 1000 {
+            gaps.push(prev.end_ms..next);
+            prev.end_ms = next;
+        }
+    }
+    gaps
+}
+
+/// Never rebuild the track on an existing edit: keep inserted photos, split
+/// layouts and cuts. Only absorb slots entirely inside a newly joined gap.
+fn bridge_empty_slots(p: &mut Project, gaps: &[std::ops::Range<u64>]) -> usize {
+    let mut gaps = gaps.iter().peekable();
+    let mut at = 0;
+    let mut removed = 0;
+    for scene in std::mem::take(&mut p.scenes) {
+        let end = at + scene.duration_ms;
+        while gaps.peek().is_some_and(|gap| gap.end <= at) {
+            gaps.next();
+        }
+        if scene.is_empty()
+            && gaps.peek().is_some_and(|gap| gap.start <= at && end <= gap.end)
+            && let Some(previous) = p.scenes.last_mut()
+        {
+            previous.duration_ms += scene.duration_ms;
+            removed += 1;
+        } else {
+            p.scenes.push(scene);
+        }
+        at = end;
+    }
+    removed
+}
+
 /// Automatic zoom/pan and crossfades on (for every scene and new photos), or a
 /// clean look: still pictures and hard cuts.
 fn set_auto_effects(p: &mut Project, on: bool) {
@@ -559,18 +601,24 @@ impl Engine {
                 })
             }
             "align_lyric_scenes" => self.edit(cmd, |p| Ok(json!(p.align_lyric_scenes()?))),
+            "join_short_gaps" => self.edit(cmd, |p| {
+                let gaps = join_short_gaps(&mut p.lyrics);
+                let filled = bridge_empty_slots(p, &gaps);
+                Ok(json!({"joined": gaps.len(), "filled": filled}))
+            }),
             "import_srt" => {
                 let path: String = arg(cmd, "path")?;
                 let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
                 let lyrics = srt::parse_srt(&mv_media::decode_text(&bytes)).map_err(|e| e.to_string())?;
                 self.edit(cmd, |p| {
                     p.lyrics = lyrics;
+                    let joined = join_short_gaps(&mut p.lyrics).len();
                     let count = p.scenes.iter().filter(|s| !s.is_empty()).count();
                     match p.align_lyric_scenes() {
-                        Ok(placed) => Ok(json!({"lines": p.lyrics.len(), "placed": placed, "extra": count - placed})),
+                        Ok(placed) => Ok(json!({"lines": p.lyrics.len(), "joined": joined, "placed": placed, "extra": count - placed})),
                         Err(reason) => {
                             p.lyric_slots();
-                            Ok(json!({"lines": p.lyrics.len(), "warning": reason}))
+                            Ok(json!({"lines": p.lyrics.len(), "joined": joined, "warning": reason}))
                         }
                     }
                 })
@@ -1152,6 +1200,63 @@ mod tests {
         let c = frame.pixel(40, 30).unwrap();
         assert_eq!((c.red(), c.green(), c.blue()), (255, 0, 0));
     }
+
+    #[test]
+    fn srt_first_joins_up_to_one_second_before_numbered_placement() {
+        let e = Engine::default();
+        run(&e, json!({"op":"new","width":90,"height":160}));
+        let file = std::env::temp_dir().join(format!("mv-gaps-{}.srt", std::process::id()));
+        let original = "1\n00:00:00,500 --> 00:00:01,800\na\n\n2\n00:00:02,000 --> 00:00:03,000\nb\n\n3\n00:00:04,000 --> 00:00:05,000\nc\n\n4\n00:00:06,001 --> 00:00:07,000\nd\n";
+        std::fs::write(&file, original).unwrap();
+        let r = run(&e, json!({"op":"import_srt","path":file}));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(r["result"]["joined"], 2);
+        run(&e, json!({"op":"place_lyric_photos","first":0,"last":3,"paths":["a.jpg","b.jpg","c.jpg","d.jpg"]}));
+        let p = e.project();
+        assert_eq!(
+            p.lyrics.iter().map(|l| (l.start_ms, l.end_ms)).collect::<Vec<_>>(),
+            [(500, 2000), (2000, 4000), (4000, 5000), (6001, 7000)]
+        );
+        assert_eq!(p.scenes.iter().map(|s| s.duration_ms).collect::<Vec<_>>(), [500, 1500, 2000, 1000, 1001, 999]);
+        assert!(p.scenes[0].is_empty() && p.scenes[4].is_empty());
+        assert_eq!(p.total_ms(), 7000);
+    }
+
+    #[test]
+    fn existing_gaps_preserve_inserted_photos_and_undo_in_one_step() {
+        let e = Engine::default();
+        run(&e, json!({"op":"new","width":90,"height":160}));
+        run(
+            &e,
+            json!({"op":"set_lyrics","lyrics":[
+                {"start_ms":200,"end_ms":1000,"text":"a"},
+                {"start_ms":1050,"end_ms":3000,"text":"b"},
+                {"start_ms":3200,"end_ms":4000,"text":"c"},
+                {"start_ms":5000,"end_ms":5900,"text":"d"}
+            ]}),
+        );
+        run(&e, json!({"op":"place_lyric_photos","first":0,"last":3,"paths":["a.jpg","b.jpg","c.jpg","d.jpg"]}));
+        run(&e, json!({"op":"fill_gap","scene":4,"paths":["insert.jpg"]}));
+        run(&e, json!({"op":"set_template","index":1,"template":"Rows2","full_frame":true}));
+        let before = e.project();
+        let r = run(&e, json!({"op":"join_short_gaps"}));
+        assert_eq!(r["result"], json!({"joined":3,"filled":2}));
+        let after = e.project();
+        assert_eq!(after.total_ms(), before.total_ms());
+        assert_eq!(after.scenes.iter().map(|s| s.duration_ms).collect::<Vec<_>>(), [200, 850, 1950, 200, 1800, 900]);
+        assert_eq!(after.scenes[1].cells, before.scenes[1].cells);
+        assert_eq!(after.scenes[3], before.scenes[4]);
+        assert_eq!(after.scenes[5], before.scenes[7]);
+        assert_eq!(after.lyrics[0].end_ms, 1050);
+        assert_eq!(after.lyrics[2].end_ms, 5000);
+        assert!(run(&e, json!({"op":"join_short_gaps"})).get("project").is_none());
+        run(&e, json!({"op":"undo"}));
+        assert_eq!(e.project(), before);
+        run(&e, json!({"op":"redo"}));
+        assert_eq!(e.project(), after);
+    }
+
     #[test]
     fn srt_after_photos_is_a_single_edit_with_extras_in_the_tray() {
         let e = Engine::default();
@@ -1165,6 +1270,11 @@ mod tests {
         std::fs::remove_file(file).unwrap();
         assert_eq!(r["result"]["placed"], 2);
         let aligned = e.project();
+        assert_eq!(r["result"]["joined"], 1);
+        assert_eq!(aligned.lyrics[0].end_ms, 2100);
+        assert_eq!(aligned.scenes[1].duration_ms, 1100);
+        assert_eq!(aligned.scene_start_ms(2), 2100);
+        assert!(!aligned.scenes[2].is_empty());
         assert_eq!(aligned.scenes[1].cells, before.scenes[0].cells);
         assert!(aligned.scenes[1].cells.iter().all(|c| c.full_frame));
         assert_eq!(aligned.photo_tray.as_ref().unwrap(), &[before.scenes[2].cells[0].media.unwrap()]);
