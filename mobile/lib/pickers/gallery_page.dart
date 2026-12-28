@@ -217,7 +217,12 @@ class _PhotoPickerState extends State<PhotoPicker> {
                           onRange: (a, b) => _range(shown, a, b),
                         ),
                       ),
-                      if (!single) const Text('길게 눌러 끝까지 끌면 순서대로 선택 · 반대로 끌면 역순', style: TextStyle(fontSize: 12, color: Colors.white70)),
+                      Text(
+                        single ? '두 손가락으로 확대·축소' : '두 손가락으로 확대·축소 · 길게 눌러 범위 선택',
+                        style: const TextStyle(fontSize: 12, color: Colors.white70),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                       SizedBox(
                         height: 48,
                         child: Row(
@@ -251,7 +256,7 @@ class _PhotoPickerState extends State<PhotoPicker> {
   }
 }
 
-class PhotoGrid extends StatelessWidget {
+class PhotoGrid extends StatefulWidget {
   const PhotoGrid({
     super.key,
     required this.photos,
@@ -270,23 +275,111 @@ class PhotoGrid extends StatelessWidget {
   final void Function(int, int) onRange;
 
   @override
+  State<PhotoGrid> createState() => _PhotoGridState();
+}
+
+class _PhotoGridState extends State<PhotoGrid> {
+  final _scroll = ScrollController(keepScrollOffset: false);
+  final _touches = <int, Offset>{};
+  // Only compressed previews for the current page. Returning to 80 photos
+  // reuses the small thumbnails without queuing 80 more Android reads.
+  final _thumbs = <(String, int), Future<Uint8List?>>{};
+  int _level = 0;
+  int _anchor = 0;
+  double _span = 0;
+  double _anchorY = 0;
+  bool _ignoreSelection = false;
+
+  @override
+  void didUpdateWidget(PhotoGrid oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.photos.firstOrNull != widget.photos.firstOrNull) _thumbs.clear();
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  double get _distance => (_touches.values.first - _touches.values.last).distance;
+
+  void _down(PointerDownEvent e, int? Function(Offset) indexAt) {
+    if (_touches.isEmpty) _ignoreSelection = false;
+    _touches[e.pointer] = e.localPosition;
+    if (_touches.length != 2) return;
+    _ignoreSelection = true;
+    final center = (_touches.values.first + _touches.values.last) / 2;
+    _anchor = indexAt(center) ?? 0;
+    _anchorY = center.dy;
+    _span = math.max(24.0, _distance);
+    setState(() {});
+  }
+
+  void _up(PointerEvent e) {
+    _touches.remove(e.pointer);
+    // A tap recognizer can fire after the last pointer-up. Suppress that
+    // tap until the next gesture, especially in single-photo mode.
+    if (_touches.isEmpty && _ignoreSelection) setState(() {});
+  }
+
+  void _move(PointerMoveEvent e, int baseColumns, double baseHeight) {
+    if (!_touches.containsKey(e.pointer)) return;
+    _touches[e.pointer] = e.localPosition;
+    if (_touches.length != 2 || widget.photos.isEmpty) return;
+    final distance = math.max(24.0, _distance);
+    final ratio = distance / _span;
+    final step = switch (ratio) {
+      >= 2 => 2,
+      >= 1.35 => 1,
+      <= 0.5 => -2,
+      <= 0.74 => -1,
+      _ => 0,
+    };
+    final level = (_level + step).clamp(0, 2);
+    if (level == _level) return;
+    _span = distance;
+    setState(() => _level = level);
+    // Reflow around the original photo, not the item at the top of the page.
+    final row = _anchor ~/ (baseColumns >> level);
+    final offset = (row + 0.5) * baseHeight * (1 << level) - _anchorY;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients || _level != level) return;
+      _scroll.jumpTo(offset.clamp(0.0, _scroll.position.maxScrollExtent).toDouble());
+    });
+  }
+
+  @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (_, box) {
-      final columns = box.maxWidth > box.maxHeight * 1.5 ? 16 : 8;
-      final rows = 80 ~/ columns;
+      final baseColumns = box.maxWidth > box.maxHeight * 1.5 ? 16 : 8;
+      final baseHeight = box.maxHeight / (80 ~/ baseColumns);
+      final columns = baseColumns >> _level;
       final width = box.maxWidth / columns;
-      final height = box.maxHeight / rows;
+      final height = baseHeight * (1 << _level);
+      final pinching = _ignoreSelection && _touches.isNotEmpty;
+      int? indexAt(Offset p) {
+        if (widget.photos.isEmpty || width <= 0 || height <= 0) return null;
+        final x = (p.dx / width).floor().clamp(0, columns - 1);
+        final y = math.max(0, ((p.dy + _scroll.offset) / height).floor());
+        return math.min(widget.photos.length - 1, y * columns + x);
+      }
+
       final grid = GridView.builder(
-        primary: false,
-        physics: const NeverScrollableScrollPhysics(),
+        key: ValueKey(widget.photos.firstOrNull),
+        controller: _scroll,
+        physics: _level == 0 || pinching ? const NeverScrollableScrollPhysics() : const ClampingScrollPhysics(),
         padding: EdgeInsets.zero,
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: columns, mainAxisExtent: height),
-        itemCount: photos.length,
+        itemCount: widget.photos.length,
         itemBuilder: (_, i) {
-          final uri = photos[i];
-          final rank = selected.indexOf(uri) + 1;
+          final uri = widget.photos[i];
+          final rank = widget.selected.indexOf(uri) + 1;
+          final size = 160 << _level;
           return GestureDetector(
-            onTap: () => onTap(uri),
+            onTap: () {
+              if (!_ignoreSelection) widget.onTap(uri);
+            },
             child: Container(
               margin: const EdgeInsets.all(0.5),
               foregroundDecoration: rank == 0 ? null : BoxDecoration(border: Border.all(color: accent, width: 2)),
@@ -294,7 +387,15 @@ class PhotoGrid extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  thumbnail?.call(uri) ?? _Thumbnail(key: ValueKey(uri), uri: uri),
+                  widget.thumbnail?.call(uri) ??
+                      FutureBuilder<Uint8List?>(
+                        key: ValueKey(uri),
+                        future: _thumbs.putIfAbsent((uri, size), () => Native.thumbnail(uri, size)),
+                        builder: (_, snap) {
+                          if (snap.hasData) return Image.memory(snap.data!, fit: BoxFit.contain, cacheWidth: size, gaplessPlayback: true);
+                          return snap.connectionState == ConnectionState.done ? const Icon(Icons.broken_image_outlined, size: 16) : const SizedBox();
+                        },
+                      ),
                   if (rank > 0)
                     Align(
                       alignment: Alignment.topRight,
@@ -315,36 +416,22 @@ class PhotoGrid extends StatelessWidget {
           );
         },
       );
-      if (single) return grid;
-      return DragSelect(
-        indexAt: (p) {
-          if (photos.isEmpty) return null;
-          final x = (p.dx / width).floor().clamp(0, columns - 1);
-          final y = (p.dy / height).floor().clamp(0, rows - 1);
-          return math.min(photos.length - 1, y * columns + x);
-        },
-        onStart: onStart,
-        onRange: onRange,
-        child: grid,
+      return Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: (e) => _down(e, indexAt),
+        onPointerMove: (e) => _move(e, baseColumns, baseHeight),
+        onPointerUp: _up,
+        onPointerCancel: _up,
+        child: widget.single
+            ? grid
+            : DragSelect(
+                scroll: pinching ? null : _scroll,
+                indexAt: (p) => _ignoreSelection ? null : indexAt(p),
+                onStart: widget.onStart,
+                onRange: widget.onRange,
+                child: grid,
+              ),
       );
     },
-  );
-}
-
-class _Thumbnail extends StatefulWidget {
-  const _Thumbnail({super.key, required this.uri});
-  final String uri;
-  @override
-  State<_Thumbnail> createState() => _ThumbnailState();
-}
-
-class _ThumbnailState extends State<_Thumbnail> {
-  late final Future<Uint8List?> thumb = Native.thumbnail(widget.uri, 160);
-  @override
-  Widget build(BuildContext context) => FutureBuilder<Uint8List?>(
-    future: thumb,
-    builder: (_, s) => s.data == null
-        ? (s.connectionState == ConnectionState.done ? const Icon(Icons.broken_image_outlined, size: 16) : const SizedBox())
-        : Image.memory(s.data!, fit: BoxFit.contain, cacheWidth: 160),
   );
 }

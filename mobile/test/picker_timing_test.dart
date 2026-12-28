@@ -41,6 +41,77 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final single in [false, true]) {
+    testWidgets('pinch 8/4/2 columns, scroll and return to 80 in ${single ? 'single' : 'multi'} mode', (tester) async {
+      tester.view.physicalSize = const Size(360, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final photos = List.generate(80, (i) => 'photo$i');
+      final taps = <String>[];
+      final selected = ['photo42', 'photo3'];
+      List<String> dragged = [];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PhotoGrid(
+            photos: photos,
+            selected: selected,
+            single: single,
+            onTap: taps.add,
+            onStart: (i) => dragged = [photos[i]],
+            onRange: (a, b) => dragged = dragSelection([], photos, a, b, false),
+            thumbnail: (uri) => ColoredBox(key: ValueKey(uri), color: Colors.white),
+          ),
+        ),
+      );
+      Finder tile(int n) => find.byKey(ValueKey('photo$n'));
+      Future<void> pinch(double start, double end) async {
+        final middle = end > start ? tester.getCenter(tile(42)) : const Offset(180, 385);
+        final a = await tester.startGesture(middle - Offset(start, 0), pointer: 20);
+        final b = await tester.startGesture(middle + Offset(start, 0), pointer: 21);
+        await tester.pump();
+        await a.moveTo(middle - Offset(end, 0));
+        await b.moveTo(middle + Offset(end, 0));
+        await tester.pump();
+        await a.up();
+        await b.up();
+        await tester.pumpAndSettle();
+      }
+
+      expect(tester.getSize(tile(42)).width, 44);
+      await pinch(45, 72);
+      expect(tester.getSize(tile(42)).width, 89);
+      expect(tester.getCenter(tile(42)).dy, closeTo(385, 1));
+      await pinch(45, 72);
+      expect(tester.getSize(tile(42)).width, 179);
+      expect(tester.getCenter(tile(42)).dy, closeTo(385, 1));
+      expect(taps, isEmpty);
+      expect(dragged, isEmpty);
+      await tester.tap(tile(42));
+      expect(taps, ['photo42']);
+      await tester.drag(find.byType(GridView), const Offset(0, -230));
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(tile(44)).dy, lessThan(600));
+      if (!single) {
+        final g = await tester.startGesture(tester.getCenter(tile(45)));
+        await tester.pump(const Duration(milliseconds: 600));
+        await g.moveTo(tester.getCenter(tile(44)));
+        await tester.pump();
+        await g.up();
+        await tester.pump();
+        expect(dragged, ['photo45', 'photo44']);
+      }
+      await pinch(90, 36);
+      expect(tester.getSize(tile(0)).width, 44);
+      expect(tester.getTopLeft(tile(0)).dy, closeTo(0, 1));
+      expect(tester.getBottomRight(tile(79)).dy, lessThanOrEqualTo(700));
+      expect(taps, ['photo42']);
+      expect(find.text('1'), findsOneWidget);
+      expect(find.text('2'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   test('moving the shared image preserves each piece entrance', () {
     final scene = <String, dynamic>{
       'cells': <Json>[
