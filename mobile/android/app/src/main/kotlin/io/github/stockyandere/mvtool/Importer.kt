@@ -17,6 +17,7 @@ class Importer(private val context: Context) {
     private val dir = File(context.filesDir, "media").apply { mkdirs() }
 
     fun displayName(uri: Uri): String {
+        if (uri.scheme == "file") return uri.lastPathSegment ?: "file"
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) {
                 val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)

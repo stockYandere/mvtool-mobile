@@ -78,20 +78,7 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     _load();
-    _resume();
     checkAtLaunch();
-  }
-
-  /// Once per app start, carries on with the last project (like MV Pocket);
-  /// back from the editor shows this list.
-  static bool _resumed = false;
-
-  Future<void> _resume() async {
-    if (_resumed) return;
-    _resumed = true;
-    final last = (await Native.settings())['last_project'] as String?;
-    if (last == null || !File('$last/project.mvproj').existsSync() || !mounted) return;
-    await _open(Directory(last));
   }
 
   Future<void> _load() async {

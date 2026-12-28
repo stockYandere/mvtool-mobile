@@ -1,16 +1,30 @@
-// Subtitle picker: only the .srt files of a folder the user chose once
-// (Download/srt…), newest first. Android's own file window can't hide other
-// files, so the app lists the folder itself.
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 
 import '../platform.dart';
 import '../theme.dart';
 
-const _folderKey = 'subtitle_folder';
+/// Scan only direct children. Never follow links or descend into downloads.
+Future<List<SubtitleFile>> downloadedSubtitles(Directory dir) async {
+  final files = <SubtitleFile>[];
+  await for (final file in dir.list(followLinks: false)) {
+    if (file is! File || !file.path.toLowerCase().endsWith('.srt')) continue;
+    final stat = await file.stat();
+    if (stat.type != FileSystemEntityType.file) continue;
+    files.add(SubtitleFile({'name': file.uri.pathSegments.last, 'uri': file.uri.toString(), 'modified': stat.modified.millisecondsSinceEpoch}));
+  }
+  files.sort((a, b) {
+    final byDate = b.modified.compareTo(a.modified);
+    return byDate != 0 ? byDate : a.name.compareTo(b.name);
+  });
+  return files;
+}
 
-/// Opens the subtitle list and returns the chosen file, copied into the app.
-Future<Picked?> pickSubtitle(BuildContext context) => Navigator.of(context).push<Picked>(MaterialPageRoute(builder: (_) => const SubtitlePage()));
+Future<Picked?> pickSubtitle(BuildContext context) async {
+  if (!Native.android) return Native.pickFile('download');
+  return Navigator.of(context).push<Picked>(MaterialPageRoute(builder: (_) => const SubtitlePage()));
+}
 
 class SubtitlePage extends StatefulWidget {
   const SubtitlePage({super.key});
@@ -21,11 +35,13 @@ class SubtitlePage extends StatefulWidget {
 
 class _SubtitlePageState extends State<SubtitlePage> {
   String? _tree;
-  String _folderName = '';
+  String _folderName = 'Download';
   List<SubtitleFile>? _files;
   String _query = '';
   bool _loading = true;
   bool _importing = false;
+  bool _needsAccess = false;
+  String? _error;
 
   @override
   void initState() {
@@ -33,41 +49,49 @@ class _SubtitlePageState extends State<SubtitlePage> {
     _load();
   }
 
-  Future<void> _load() async {
-    setState(() => _loading = true);
-    final tree = (await Native.settings())[_folderKey] as String?;
-    if (tree == null) {
-      setState(() {
-        _tree = null;
-        _loading = false;
-      });
-      return;
-    }
+  Future<void> _load({bool request = false}) async {
+    setState(() {
+      _loading = true;
+      _error = null;
+      _needsAccess = false;
+    });
     try {
-      final (name, files) = await Native.subtitles(tree);
-      if (!mounted) return;
-      setState(() {
-        _tree = tree;
+      final tree = _tree;
+      if (tree != null) {
+        final (name, files) = await Native.subtitles(tree);
         _folderName = name;
         _files = files;
-        _loading = false;
-      });
+      } else {
+        _folderName = 'Download';
+        if (request) await Native.requestSubtitleAccess();
+        final path = await Native.subtitleDownloads();
+        if (!mounted) return;
+        if (path == null) {
+          final f = await Native.pickFile('download');
+          if (mounted) Navigator.pop(context, f);
+          return;
+        }
+        _needsAccess = path.isEmpty;
+        _files = _needsAccess ? null : await downloadedSubtitles(Directory(path));
+      }
     } catch (_) {
-      // Access to the folder was lost (moved, deleted, permission revoked): choose again.
-      await Native.saveSetting(_folderKey, null);
-      if (!mounted) return;
-      setState(() {
-        _tree = null;
-        _loading = false;
-      });
+      _files = null;
+      _error = '폴더를 읽지 못했어요. 다시 시도하거나 기본 파일창을 이용하세요.';
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
   }
 
   Future<void> _chooseFolder() async {
-    final tree = await Native.pickFolder();
-    if (tree == null) return;
-    await Native.saveSetting(_folderKey, tree);
-    _load();
+    try {
+      final tree = _tree == null ? await Native.pickFolder() : null;
+      if (!mounted || (_tree == null && tree == null)) return;
+      _tree = tree;
+      _query = '';
+      await _load();
+    } catch (_) {
+      if (mounted) toast(context, '폴더를 열지 못했어요.');
+    }
   }
 
   Future<void> _use(SubtitleFile f) async {
@@ -84,8 +108,12 @@ class _SubtitlePageState extends State<SubtitlePage> {
   }
 
   Future<void> _anyFile() async {
-    final f = await Native.pickFile('any');
-    if (f != null && mounted) Navigator.pop(context, f);
+    try {
+      final f = await Native.pickFile('download');
+      if (f != null && mounted) Navigator.pop(context, f);
+    } catch (_) {
+      if (mounted) toast(context, '파일을 열지 못했어요.');
+    }
   }
 
   @override
@@ -96,10 +124,18 @@ class _SubtitlePageState extends State<SubtitlePage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text('자막(SRT) 선택'),
-            if (_tree != null) Text('📁 $_folderName', style: const TextStyle(fontSize: 12, color: Colors.white54)),
+            Text(
+              '$_folderName · 수정일 최신순',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12, color: Colors.white54),
+            ),
           ],
         ),
-        actions: [if (_tree != null) TextButton(onPressed: _chooseFolder, child: const Text('폴더 바꾸기'))],
+        actions: [
+          IconButton(tooltip: '새로고침', onPressed: _loading || _importing ? null : _load, icon: const Icon(Icons.refresh)),
+          TextButton(onPressed: _loading || _importing ? null : _chooseFolder, child: Text(_tree == null ? '다른 폴더' : 'Download')),
+        ],
       ),
       body: Stack(
         children: [
@@ -115,8 +151,8 @@ class _SubtitlePageState extends State<SubtitlePage> {
       ),
       bottomNavigationBar: SafeArea(
         child: TextButton(
-          onPressed: _anyFile,
-          child: const Text('목록에 없으면: 다른 위치의 파일 열기', style: TextStyle(fontSize: 12)),
+          onPressed: _loading || _importing ? null : _anyFile,
+          child: const Text('기본 파일창으로 열기', style: TextStyle(fontSize: 12)),
         ),
       ),
     );
@@ -124,22 +160,26 @@ class _SubtitlePageState extends State<SubtitlePage> {
 
   Widget _body() {
     if (_loading) return const Center(child: CircularProgressIndicator());
-    if (_tree == null) {
+    if (_needsAccess || _error != null) {
       return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(28),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.subtitles_outlined, size: 48, color: Colors.white54),
+              const Icon(Icons.subtitles_outlined, size: 44, color: Colors.white54),
               const SizedBox(height: 14),
-              const Text(
-                'SRT 파일이 있는 폴더를 한 번만 골라 주세요.\n(예: Download 또는 Download/srt)\n다음부터는 그 폴더의 SRT 파일만 바로 보입니다.',
+              Text(
+                _error ??
+                    '다운로드 폴더의 SRT를 최신순으로 보려면\n‘모든 파일 접근’을 한 번 허용해 주세요.\n\n이 권한은 다른 폴더에도 적용되지만 이 목록은 Download 바로 아래의 SRT만 확인해요. 허용하지 않아도 아래 기본 파일창을 쓸 수 있어요.',
                 textAlign: TextAlign.center,
-                style: TextStyle(height: 1.6),
+                style: const TextStyle(height: 1.6),
               ),
               const SizedBox(height: 18),
-              FilledButton.icon(onPressed: _chooseFolder, icon: const Icon(Icons.folder_open), label: const Text('자막 폴더 고르기')),
+              FilledButton(
+                onPressed: () => _load(request: _needsAccess),
+                child: Text(_needsAccess ? '접근 설정 열기' : '다시 시도'),
+              ),
             ],
           ),
         ),
@@ -150,7 +190,7 @@ class _SubtitlePageState extends State<SubtitlePage> {
     final files = q.isEmpty ? all : all.where((f) => f.name.toLowerCase().contains(q)).toList();
     return Column(
       children: [
-        if (all.length > 8)
+        if (all.length > 8 || _query.isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
             child: TextField(
@@ -169,7 +209,7 @@ class _SubtitlePageState extends State<SubtitlePage> {
           child: files.isEmpty
               ? Center(
                   child: Text(
-                    all.isEmpty ? '이 폴더에 SRT 파일이 없습니다.\n위의 [폴더 바꾸기]로 다른 폴더를 고르세요.' : '찾는 파일이 없습니다',
+                    all.isEmpty ? '이 폴더에 SRT 파일이 없습니다.' : '찾는 파일이 없습니다',
                     textAlign: TextAlign.center,
                     style: const TextStyle(color: Colors.white54, height: 1.6),
                   ),
@@ -188,7 +228,10 @@ class _SubtitlePageState extends State<SubtitlePage> {
                         ),
                         title: Text(f.name, maxLines: 1, overflow: TextOverflow.ellipsis),
                         subtitle: Text(
-                          [if (f.folder.isNotEmpty) f.folder, if (f.modified > 0) '${when.month}월 ${when.day}일'].join(' · '),
+                          [
+                            if (f.folder.isNotEmpty) f.folder,
+                            if (f.modified > 0) '${when.month}월 ${when.day}일 ${when.hour.toString().padLeft(2, '0')}:${when.minute.toString().padLeft(2, '0')}',
+                          ].join(' · '),
                           style: const TextStyle(color: Colors.white54, fontSize: 12),
                         ),
                         onTap: () => _use(f),

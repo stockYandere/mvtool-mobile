@@ -174,6 +174,15 @@ class Native {
 
   // ---- subtitle files ----
 
+  // Android 10 uses the system picker. On newer releases an empty path
+  // means the optional all-files permission hasn't been granted.
+  static Future<String?> subtitleDownloads() async {
+    if (!android) return null;
+    return _channel.invokeMethod<String>('subtitleDownloads');
+  }
+
+  static Future<void> requestSubtitleAccess() => _channel.invokeMethod<void>('requestSubtitleAccess');
+
   /// Asks for a folder (Download/srt…) to list subtitles from; access is kept.
   static Future<String?> pickFolder() async {
     if (!android) return 'test';
@@ -234,7 +243,7 @@ class Native {
     await temp.rename(target.path);
   }
 
-  /// [kind] is `audio`, `text` (subtitles) or `any`.
+  /// [kind] is `audio`, `text` (subtitles), `download` (all files in Download), or `any`.
   static Future<Picked?> pickFile(String kind) async {
     if (!android) {
       final all = _fromEnv(kind == 'audio' ? 'MV_TEST_AUDIO' : 'MV_TEST_TEXT');

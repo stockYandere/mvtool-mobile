@@ -12,8 +12,7 @@ const _channel = MethodChannel('mvtool/platform');
 final _available = ValueNotifier<UpdateRelease?>(null);
 Future<String>? _checking;
 
-/// A cold launch may immediately restore an editor above HomePage. Both
-/// screens observe the same result without interrupting playback or import.
+/// Home and editor share the startup check without interrupting playback or import.
 Future<String> _check() => _checking ??= _fetch().whenComplete(() => _checking = null);
 
 Future<String> _fetch() async {

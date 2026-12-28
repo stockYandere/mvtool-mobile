@@ -102,6 +102,26 @@ class MainActivity : FlutterActivity() {
             "saveSubtitle" -> background(result) {
                 saveSubtitle(call.argument<String>("name")!!, call.argument<String>("text")!!)
             }
+            "subtitleDownloads" -> {
+                // null: Android 10 uses the system picker. Empty: opt-in required.
+                @Suppress("DEPRECATION")
+                result.success(when {
+                    Build.VERSION.SDK_INT < 30 -> null
+                    !Environment.isExternalStorageManager() -> ""
+                    else -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
+                })
+            }
+            "requestSubtitleAccess" -> {
+                if (Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()) {
+                    result.success(null)
+                } else {
+                    try {
+                        pick(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")), "access", result)
+                    } catch (_: ActivityNotFoundException) {
+                        pick(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION), "access", result)
+                    }
+                }
+            }
             "pickFolder" -> {
                 // A folder to list subtitles from; access is kept across restarts.
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
@@ -156,9 +176,10 @@ class MainActivity : FlutterActivity() {
                         "audio" -> type = "audio/*"
                         // Subtitles: .srt (application/x-subrip) and text files only,
                         // starting in Download where they usually are.
-                        "text" -> {
+                        "text", "download" -> {
+                            // Unfiltered fallback for providers that label .srt as binary.
                             type = "*/*"
-                            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/x-subrip", "text/plain", "text/*"))
+                            if (kind == "text") putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/x-subrip", "text/plain", "text/*"))
                             putExtra(
                                 DocumentsContract.EXTRA_INITIAL_URI,
                                 DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download"),
@@ -298,6 +319,11 @@ class MainActivity : FlutterActivity() {
         if (requestCode != PICK) return
         val (kind, result) = pending ?: return
         pending = null
+        if (kind == "access") {
+            // Settings has no reliable result code. Dart rechecks the grant on return.
+            result.success(null)
+            return
+        }
         val uris = mutableListOf<Uri>()
         data?.clipData?.let { clip -> for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri) }
         if (uris.isEmpty()) data?.data?.let { uris.add(it) }

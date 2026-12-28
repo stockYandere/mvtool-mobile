@@ -183,6 +183,88 @@ impl TextRenderer {
         lines
     }
 
+    /// Keep authored breaks. For each paragraph, first minimize line count,
+    /// then minimize squared unused width including the final line. Use a
+    /// fixed scale so preview and export choose the same breaks.
+    fn subtitle_lines(&self, font: &FontArc, text: &str, max_em: f32) -> Vec<String> {
+        let scale = PxScale::from(100.0);
+        let max = max_em * scale.x;
+        let mut lines = Vec::new();
+        for para in text.lines().map(str::trim).filter(|s| !s.is_empty()) {
+            if self.width(font, scale, para) <= max {
+                lines.push(para.to_owned());
+                continue;
+            }
+            // Allow breaks inside a word only if it cannot fit on its own.
+            let mut cuts = vec![0];
+            let mut offset = 0;
+            for part in para.split_inclusive(char::is_whitespace) {
+                let word = part.trim_end();
+                if self.width(font, scale, word) > max {
+                    cuts.extend(word.char_indices().skip(1).map(|(i, _)| offset + i));
+                }
+                offset += part.len();
+                if part == word || !para[offset..].starts_with(char::is_whitespace) {
+                    cuts.push(offset);
+                }
+            }
+            // (line count, cost, next cut). Search only until the row fills.
+            let sf = font.as_scaled(scale);
+            let n = cuts.len() - 1;
+            let mut best = vec![(0usize, 0.0_f32, n); n + 1];
+            for i in (0..n).rev() {
+                let mut choice = (usize::MAX, f32::INFINITY, n);
+                // Extend each candidate in place instead of remeasuring its prefix.
+                let mut pen = 0.0;
+                let mut width = 0.0;
+                let mut prev = None;
+                for j in i + 1..=n {
+                    for c in para[cuts[j - 1]..cuts[j]].chars() {
+                        let id = sf.glyph_id(c);
+                        if let Some(p) = prev {
+                            pen += sf.kern(p, id);
+                        }
+                        pen += sf.h_advance(id);
+                        prev = Some(id);
+                        if !c.is_whitespace() {
+                            width = pen;
+                        }
+                    }
+                    let line = para[cuts[i]..cuts[j]].trim_end();
+                    if width > max && j > i + 1 {
+                        break;
+                    }
+                    let (count, cost, _) = best[j];
+                    let mut penalty = (max - width).powi(2);
+                    // Prefer a natural pause when two splits are close.
+                    if j < n && line.ends_with([',', '.', '!', '?', '，', '。', '、', '！', '？']) {
+                        penalty -= 0.015 * max * max;
+                    }
+                    let candidate = (count + 1, cost + penalty, j);
+                    if candidate < choice {
+                        choice = candidate;
+                    }
+                }
+                best[i] = choice;
+            }
+            let mut i = 0;
+            while i < n {
+                let next = best[i].2;
+                lines.push(para[cuts[i]..cuts[next]].trim_end().to_owned());
+                i = next;
+            }
+        }
+        lines
+    }
+
+    fn layout(&self, text: &str, style: &SubtitleStyle, w: f32, h: f32, subtitle: bool) -> (FontArc, f32, Vec<String>) {
+        let font = self.font(style);
+        let size = (style.size * h).max(4.0);
+        let lines =
+            if subtitle { self.subtitle_lines(&font, text, 0.9 * w / size) } else { self.wrap(&font, PxScale::from(size), text, w * 0.9) };
+        (font, size, lines)
+    }
+
     fn line_path(&self, font: &FontArc, scale: PxScale, text: &str, x: f32, baseline: f32) -> Option<tiny_skia::Path> {
         let sf = font.as_scaled(scale);
         let (sx, sy) = (sf.h_scale_factor(), sf.v_scale_factor());
@@ -236,16 +318,30 @@ impl TextRenderer {
     /// Draws subtitle text centred at `center_x`, its last baseline `bottom` up from the bottom.
     pub fn draw_subtitle(&self, pixmap: &mut Pixmap, text: &str, style: &SubtitleStyle, alpha: f32, fx: TextFx) {
         let (w, h) = (pixmap.width() as f32, pixmap.height() as f32);
-        self.draw_block(pixmap, text, style, w * style.center_x.clamp(0.0, 1.0), h * (1.0 - style.bottom), alpha, fx);
+        self.draw_lines(
+            pixmap,
+            self.layout(text, style, w, h, true),
+            style,
+            w * style.center_x.clamp(0.0, 1.0),
+            h * (1.0 - style.bottom),
+            alpha,
+            fx,
+        );
     }
 
     /// Size of a wrapped text block as `(width, height)` in pixels of a `w`×`h` frame,
     /// measured from the top of the first line to the last baseline.
     pub fn block_size(&self, text: &str, style: &SubtitleStyle, w: f32, h: f32) -> (f32, f32) {
-        let size = (style.size * h).max(4.0);
+        self.measure(self.layout(text, style, w, h, false))
+    }
+
+    pub(crate) fn subtitle_size(&self, text: &str, style: &SubtitleStyle, w: f32, h: f32) -> (f32, f32) {
+        self.measure(self.layout(text, style, w, h, true))
+    }
+
+    fn measure(&self, (font, size, lines): (FontArc, f32, Vec<String>)) -> (f32, f32) {
         let scale = PxScale::from(size);
-        let font = &self.font(style);
-        let lines = self.wrap(font, scale, text, w * 0.9);
+        let font = &font;
         let widest = lines.iter().map(|l| self.width(font, scale, l)).fold(0.0, f32::max);
         let height = if lines.is_empty() { 0.0 } else { (lines.len() - 1) as f32 * size * 1.3 + size * 0.95 };
         (widest, height)
@@ -254,15 +350,25 @@ impl TextRenderer {
     /// Draws wrapped text centred on `cx`, with the last line's baseline at `baseline_y`.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_block(&self, pixmap: &mut Pixmap, text: &str, style: &SubtitleStyle, cx: f32, baseline_y: f32, alpha: f32, fx: TextFx) {
-        if alpha <= 0.0 {
-            return;
-        }
         let (w, h) = (pixmap.width() as f32, pixmap.height() as f32);
-        let size = (style.size * h).max(4.0);
+        self.draw_lines(pixmap, self.layout(text, style, w, h, false), style, cx, baseline_y, alpha, fx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_lines(
+        &self,
+        pixmap: &mut Pixmap,
+        (font, size, lines): (FontArc, f32, Vec<String>),
+        style: &SubtitleStyle,
+        cx: f32,
+        baseline_y: f32,
+        alpha: f32,
+        fx: TextFx,
+    ) {
+        let h = pixmap.height() as f32;
         let scale = PxScale::from(size);
-        let font = &self.font(style);
-        let lines = self.wrap(font, scale, text, w * 0.9);
-        if lines.is_empty() {
+        let font = &font;
+        if alpha <= 0.0 || lines.is_empty() {
             return;
         }
         let line_h = size * 1.3;
@@ -306,6 +412,34 @@ impl TextRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn balances_lyrics_without_changing_words_or_authored_breaks() {
+        let r = TextRenderer::default();
+        let font = &r.regular;
+        let text = "Losing my head, spinnin' 'round and 'round";
+        let scale = PxScale::from(100.0);
+        let max = r.width(font, scale, "Losing my head, spinnin' 'round and") + 1.0;
+        let lines = r.subtitle_lines(font, text, max / 100.0);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines.join(" "), text);
+        assert!(lines.iter().all(|l| (max * 0.35..=max).contains(&r.width(font, scale, l))));
+        assert_eq!(r.subtitle_lines(font, "한 줄  가사\r\nSecond line", 30.0), ["한 줄  가사", "Second line"]);
+        assert_eq!(
+            r.subtitle_lines(font, "가 나 다 라 마 바", r.width(font, scale, "가 나 다 라 마") / 100.0 + 0.01),
+            ["가 나 다", "라 마 바"]
+        );
+    }
+
+    #[test]
+    fn balances_unspaced_lyrics_across_three_lines_and_matches_preview() {
+        let r = TextRenderer::default();
+        let text = "가나다라마바사아자차카타";
+        let max = r.width(&r.regular, PxScale::from(100.0), "가나다라마") / 100.0 + 0.01;
+        assert_eq!(r.subtitle_lines(&r.regular, text, max), ["가나다라", "마바사아", "자차카타"]);
+        let style = SubtitleStyle::default();
+        assert_eq!(r.layout(text, &style, 360.0, 640.0, true).2, r.layout(text, &style, 1080.0, 1920.0, true).2);
+    }
 
     #[test]
     fn reads_korean_font_names_and_custom_fonts() {

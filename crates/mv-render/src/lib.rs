@@ -303,7 +303,7 @@ impl Renderer {
     /// Where a subtitle line `text` sits in a `w`×`h` frame, box included.
     pub fn subtitle_bounds(&self, project: &Project, text: &str, w: f32, h: f32) -> mv_core::Rect {
         let style = &project.subtitle;
-        let (bw, bh) = self.text.block_size(text, style, w, h);
+        let (bw, bh) = self.text.subtitle_size(text, style, w, h);
         let pad = style.size * h * 0.2;
         let (cx, base) = (style.center_x.clamp(0.0, 1.0) * w, h * (1.0 - style.bottom));
         mv_core::Rect::new(cx - bw / 2.0 - pad, base - bh - pad, bw + pad * 2.0, bh + pad * 2.0)
