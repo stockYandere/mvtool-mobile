@@ -240,9 +240,14 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
                               ),
                               child: Column(
                                 children: [
-                                  AspectRatio(
-                                    aspectRatio: 16 / 9,
-                                    child: CustomPaint(painter: _Panels(entry.key, count, count - 1, true)),
+                                  SizedBox(
+                                    height: 60,
+                                    child: Center(
+                                      child: AspectRatio(
+                                        aspectRatio: c.project.width / c.project.height,
+                                        child: CustomPaint(painter: _Panels(entry.key, count, count - 1, true)),
+                                      ),
+                                    ),
                                   ),
                                   const SizedBox(height: 4),
                                   Text(entry.value, style: const TextStyle(fontSize: 12)),

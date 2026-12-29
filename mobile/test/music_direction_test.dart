@@ -51,7 +51,7 @@ void main() {
     final dir = Directory.systemTemp.createTempSync('mv-direction');
     addTearDown(() => dir.deleteSync(recursive: true));
     final c = EditorController(_Engine(), dir, {
-      'settings': {'width': 1920, 'height': 1080},
+      'settings': {'width': 1080, 'height': 1920},
       'media': <Json>[],
       'scenes': <Json>[
         {'duration_ms': 11000},
@@ -82,6 +82,9 @@ void main() {
     expect(find.text('3장 순차 교체'), findsOneWidget);
     await tester.tap(find.text('3장 순차 교체'));
     await tester.pumpAndSettle();
+    final previews = tester.widgetList<AspectRatio>(find.byType(AspectRatio));
+    expect(previews.length, greaterThan(1));
+    expect(previews.every((preview) => preview.aspectRatio == 9 / 16), isTrue);
     await tester.tap(find.text('좌우 분할'));
     await tester.pump();
     expect(c.playing, isTrue);

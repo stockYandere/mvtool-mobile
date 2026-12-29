@@ -91,7 +91,6 @@ class MainActivity : FlutterActivity() {
         }
         val clip = requireNotNull(incoming.clipData)
         require(clip.itemCount in 1..(if (standalone) 200 else 1000))
-        val sizes = mutableMapOf<String,List<Int>>()
         val pictures = mutableMapOf<String,String>()
         try {
             for (i in 0 until clip.itemCount) {
@@ -99,22 +98,18 @@ class MainActivity : FlutterActivity() {
                 val parts = uri.pathSegments
                 require(uri.scheme == "content" && uri.authority == "com.example.novelaiaccount.r.mvframes" &&
                     parts.size == 3 && parts[0] == id && parts[1].matches(Regex("[0-9A-Z]+-[0-9A-Z]+")) && parts[1] !in pictures)
-                if (standalone) {
-                    require(parts[1].matches(Regex("[1-9][0-9]{0,2}-A")))
-                    require(parts[2].matches(Regex("img_[a-fA-F0-9]{16,64}[.](png|webp|jpg)")))
-                    // Copy the generated file as-is. The gallery importer resizes long edges.
-                    val path = importer.copy(uri).getValue("path") as String
-                    pictures[parts[1]] = path
-                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    android.graphics.BitmapFactory.decodeFile(path, bounds)
-                    require(bounds.outWidth > 0 && bounds.outHeight > 0) { "사진 해상도를 읽을 수 없어요." }
-                    sizes[parts[1]] = listOf(bounds.outWidth, bounds.outHeight)
-                } else {
-                    pictures[parts[1]] = importer.image(uri).getValue("path") as String
-                }
+                if (standalone) require(parts[1].matches(Regex("[1-9][0-9]{0,2}-A")))
+                require(parts[2].matches(Regex("img_[a-fA-F0-9]{16,64}[.](png|webp|jpg)")))
+                // Keep Pocket originals for both workflows. The chosen video
+                // canvas is independent of each image's pixel dimensions.
+                val path = importer.copy(uri).getValue("path") as String
+                pictures[parts[1]] = path
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFile(path, bounds)
+                require(bounds.outWidth > 0 && bounds.outHeight > 0) { "사진 해상도를 읽을 수 없어요." }
                 main.post { channel.invokeMethod("importProgress", mapOf("done" to i+1, "total" to clip.itemCount)) }
             }
-            return mapOf("plan_id" to id, "pictures" to pictures, "sizes" to sizes)
+            return mapOf("plan_id" to id, "pictures" to pictures)
         } catch (e: Exception) {
             pictures.values.forEach { File(it).delete() }
             throw e

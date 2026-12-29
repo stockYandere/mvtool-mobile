@@ -153,6 +153,7 @@ class _HomePageState extends State<HomePage> {
       if (pending == null || !mounted) return;
       final id = pending['id'] as String? ?? '';
       List<Json>? cues;
+      (String, int, int)? aspect;
       if (id.startsWith('board-')) {
         final bytes = pending['timeline'];
         if (bytes is! Uint8List || bytes.length > 320 * 1024) throw const FormatException('스토리보드 자막을 확인하세요.');
@@ -167,13 +168,20 @@ class _HomePageState extends State<HomePage> {
         } else {
           cues = storyboardCues(raw, raw.length);
         }
+        // Linked returns use the existing music project's canvas. For an
+        // independent board, ask before copying any images into app storage.
+        aspect = await _pickAspect();
+        if (aspect == null || !mounted) {
+          await Native.cancelFrames(id);
+          return;
+        }
       }
       final data = await Native.takeFrames(id);
       if (data == null || !mounted) return;
       final transfer = data.cast<String, dynamic>();
       final (dir, _) = cues == null
           ? await importDirection(_root!, transfer)
-          : await importStoryboard(_root!, transfer, cues, subtitle: await EditorController.lastSubtitle());
+          : await importStoryboard(_root!, transfer, cues, aspect: aspect!, subtitle: await EditorController.lastSubtitle());
       if (!mounted) return;
       final route = _musicRoute;
       if (route != null && route.isCurrent) {
@@ -250,8 +258,10 @@ class _HomePageState extends State<HomePage> {
     final dir = existing ?? Directory('${_root!.path}/${DateTime.now().millisecondsSinceEpoch}');
     try {
       if (existing == null) {
+        final aspect = await _pickAspect();
+        if (aspect == null || !mounted) return;
         dir.createSync();
-        await widget.engine.call('new', {'width': 1920, 'height': 1080});
+        await widget.engine.call('new', {'width': aspect.$2, 'height': aspect.$3});
       }
       final c = await EditorController.open(widget.engine, dir);
       try {
@@ -282,11 +292,14 @@ class _HomePageState extends State<HomePage> {
     _load();
   }
 
-  Future<void> _create() async {
-    final aspect = await showModalBottomSheet<(String, int, int)>(
+  Future<(String, int, int)?> _pickAspect() {
+    return showModalBottomSheet<(String, int, int)>(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
       builder: (context) => SafeArea(
-        child: Padding(
+        top: false,
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -324,6 +337,7 @@ class _HomePageState extends State<HomePage> {
                             ),
                             const SizedBox(height: 6),
                             Text(a.$1),
+                            FittedBox(fit: BoxFit.scaleDown, child: Text('${a.$2}×${a.$3}', style: const TextStyle(fontSize: 11))),
                             Text(
                               a.$2 > a.$3
                                   ? '유튜브'
@@ -345,7 +359,11 @@ class _HomePageState extends State<HomePage> {
         ),
       ),
     );
-    if (aspect == null || _root == null) return;
+  }
+
+  Future<void> _create() async {
+    final aspect = await _pickAspect();
+    if (aspect == null || !mounted || _root == null) return;
     final dir = Directory('${_root!.path}/${DateTime.now().millisecondsSinceEpoch}')..createSync(recursive: true);
     await widget.engine.call('new', {'width': aspect.$2, 'height': aspect.$3});
     final c = await EditorController.open(widget.engine, dir);

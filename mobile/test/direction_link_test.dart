@@ -8,7 +8,7 @@ import 'package:mvtool/model.dart';
 
 void main() {
   final p = <String, dynamic>{
-    'settings': {'width': 1920, 'height': 1080},
+    'settings': {'width': 1080, 'height': 1920},
     'next_id': 4,
     'media': <Json>[],
     'scenes': [
@@ -44,6 +44,7 @@ void main() {
     final meta = File('${dir.path}/meta.json');
     await meta.writeAsString(jsonEncode({'music_plan': plan.encode(), 'name': 'song'}));
     final data = await exportDirection(dir, p, plan, 'song');
+    expect(data.containsKey('width') || data.containsKey('height'), isFalse);
     expect((await exportDirection(dir, p, plan, 'song'))['plan_id'], data['plan_id']);
     final transfer = {
       'plan_id': data['plan_id'],
@@ -51,6 +52,8 @@ void main() {
     };
     final (made, missing) = await importDirection(root, transfer);
     expect(made.path, isNot(dir.path));
+    final edit = jsonDecode(await File('${made.path}/project.mvproj').readAsString()) as Json;
+    expect((edit.width, edit.height), (1080, 1920));
     expect(missing, greaterThan(0));
     await meta.writeAsString(jsonEncode({'music_plan': MusicPlan().encode()}));
     await expectLater(importDirection(root, transfer), throwsFormatException);

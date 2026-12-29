@@ -56,7 +56,7 @@ Future<Json> exportDirection(Directory dir, Json project, MusicPlan plan, String
   final id = old != null && old['project'] == key && jsonEncode(old['source']) == jsonEncode(source)
       ? old['id'] as String
       : '$key-${List.generate(12, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join()}';
-  final output = {'format': 'mvtool.direction.v1', 'plan_id': id, 'title': title, 'width': project.width, 'height': project.height, 'groups': groups};
+  final output = {'format': 'mvtool.direction.v1', 'plan_id': id, 'title': title, 'groups': groups};
   final tmp = File('${file.path}.tmp');
   await tmp.writeAsString(jsonEncode({'project': key, 'id': id, 'source': source}), flush: true);
   await tmp.rename(file.path);
@@ -168,11 +168,10 @@ List<Json> storyboardCues(List raw, int slots) {
   return cues;
 }
 
-Future<(Directory, int)> importStoryboard(Directory root, Json transfer, List<Json> cues, {Json? subtitle}) async {
+Future<(Directory, int)> importStoryboard(Directory root, Json transfer, List<Json> cues, {required (String, int, int) aspect, Json? subtitle}) async {
   final images = (transfer['pictures'] as Map).cast<String, String>();
-  final sizes = transfer['sizes'] as Map;
+  if (images.isEmpty) throw const FormatException('가져올 그림이 없어요.');
   final groups = <Json>[], lyrics = <Json>[];
-  String? first;
   int at = 0;
   void add(String id, int start, int end) {
     groups.add({
@@ -195,18 +194,15 @@ Future<(Directory, int)> importStoryboard(Directory root, Json transfer, List<Js
       }
     }
     final id = '${i + 1}-A';
-    if (images.containsKey(id)) first ??= id;
     at = cue['end_ms'] as int;
     add(id, start, at);
     if ((cue['text'] as String).trim().isNotEmpty) lyrics.add(cue);
   }
-  final size = sizes[first];
-  if (first == null || size is! List || size.length != 2 || size.any((n) => n is! int || n <= 0)) throw const FormatException('첫 그림의 해상도를 확인하세요.');
   final project = assembleDirection(
     {
       'settings': {
-        'width': size[0],
-        'height': size[1],
+        'width': aspect.$2,
+        'height': aspect.$3,
         'default_scene_ms': 2500,
         'default_motion': 'None',
         'default_transition': {'kind': 'None', 'duration_ms': 400},
@@ -219,10 +215,10 @@ Future<(Directory, int)> importStoryboard(Directory root, Json transfer, List<Js
     groups,
     images,
   );
-  return _saveEdit(root, project, cues.length - images.length, '스토리보드 · ${size[0]}×${size[1]}', originalSize: true);
+  return _saveEdit(root, project, cues.length - images.length, '스토리보드 · ${aspect.$2}×${aspect.$3}');
 }
 
-Future<(Directory, int)> _saveEdit(Directory root, Json project, int missing, String name, {bool originalSize = false}) async {
+Future<(Directory, int)> _saveEdit(Directory root, Json project, int missing, String name) async {
   final target = Directory('${root.path}/${DateTime.now().millisecondsSinceEpoch}');
   final temp = await root.createTemp('assembling-');
   try {
@@ -230,7 +226,6 @@ Future<(Directory, int)> _saveEdit(Directory root, Json project, int missing, St
     await File('${temp.path}/meta.json').writeAsString(
       jsonEncode({
         'name': name,
-        if (originalSize) 'original_size': true,
         'updated': DateTime.now().millisecondsSinceEpoch,
         'thumb': project.media.firstWhere((m) => m['kind'] == 'Image')['path'],
         'duration_ms': project.totalMs,

@@ -13,7 +13,7 @@ void main() {
     {'start_ms': 4900, 'end_ms': 6500, 'text': ''},
     {'start_ms': 6500, 'end_ms': 8000, 'text': '끝'},
   ];
-  test('first placed original defines canvas and later aspect ratios stay contained', () async {
+  test('chosen video size overrides image dimensions and preserves original framing', () async {
     final root = await Directory.systemTemp.createTemp();
     addTearDown(() => root.delete(recursive: true));
     final transfer = <String, dynamic>{
@@ -23,13 +23,14 @@ void main() {
         '2-A': [832, 1216],
       },
     };
-    final (dir, missing) = await importStoryboard(root, transfer, storyboardCues(rows, 4));
+    final (dir, missing) = await importStoryboard(root, transfer, storyboardCues(rows, 4), aspect: aspects.first);
     final p = jsonDecode(await File('${dir.path}/project.mvproj').readAsString()) as Json;
     final meta = jsonDecode(await File('${dir.path}/meta.json').readAsString()) as Json;
-    expect(meta['original_size'], true);
+    expect(meta['original_size'], isNot(true));
+    expect(meta['aspect'], [1080, 1920]);
     expect(meta['thumb'], 'first.png');
-    expect((p.width, p.height), (832, 1216));
-    expect(outputSize(p, 832), (832, 1216));
+    expect((p.width, p.height), (1080, 1920));
+    expect(outputSize(p, 1080), (1080, 1920));
     expect(missing, 2);
     expect(p.totalMs, 8000);
     expect(p.lyrics, [rows[0], rows[1], rows[3]]);
@@ -39,6 +40,16 @@ void main() {
     expect(p.scenes.last['cells'][0]['fit'], 'Contain');
     expect(p.mediaById(p.scenes.last['cells'][0]['media'])!['path'], 'last.jpg');
     expect(p.audio, isNull);
+  });
+  test('standalone import uses each preset without needing original dimensions', () async {
+    for (final aspect in aspects) {
+      final root = await Directory.systemTemp.createTemp();
+      addTearDown(() => root.delete(recursive: true));
+      final (dir, _) = await importStoryboard(root, {'pictures': {'1-A': 'original.png'}}, storyboardCues(rows, 4), aspect: aspect);
+      final p = jsonDecode(await File('${dir.path}/project.mvproj').readAsString()) as Json;
+      expect(outputSize(p, 1080), (aspect.$2, aspect.$3));
+      expect(p.media.single['path'], 'original.png');
+    }
   });
   test('legacy set SRT cannot silently shift cut numbers', () {
     expect(() => storyboardCues(rows, 3), throwsFormatException);
