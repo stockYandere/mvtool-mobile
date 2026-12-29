@@ -2,20 +2,19 @@
 
 import 'dart:async';
 import 'dart:convert';
-
-import 'editor/direction_link.dart';
-
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'editor/controller.dart';
+import 'editor/direction_link.dart';
 import 'editor/editor_page.dart';
 import 'editor/music_direction.dart';
 import 'editor/tool_layout_page.dart';
 import 'engine.dart';
 import 'model.dart';
+import 'pickers/subtitle_page.dart';
 import 'platform.dart';
 import 'theme.dart';
 import 'update_button.dart';
@@ -101,6 +100,32 @@ class _HomePageState extends State<HomePage> {
     super.dispose();
   }
 
+  Future<List<Json>?> _pickBoardSrt(int slots) async {
+    while (true) {
+      if (!mounted) return null;
+      final file = await pickSubtitle(context);
+      if (file == null || !mounted) return null;
+      try {
+        final data = await widget.engine.call('read_srt', {'path': file.path});
+        return storyboardCues(data['lyrics'] as List, slots);
+      } on Object catch (error) {
+        if (!mounted) return null;
+        final retry = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('SRT 확인'),
+            content: Text(error is FormatException ? error.message : error.toString()),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('취소')),
+              FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('다시 선택')),
+            ],
+          ),
+        );
+        if (retry != true) return null;
+      }
+    }
+  }
+
   Future<void> _receive() async {
     if (_root == null || !mounted) return;
     if (_importing) {
@@ -124,9 +149,31 @@ class _HomePageState extends State<HomePage> {
       );
     });
     try {
-      final data = await Native.takeFrames();
+      final pending = await Native.pendingFrames();
+      if (pending == null || !mounted) return;
+      final id = pending['id'] as String? ?? '';
+      List<Json>? cues;
+      if (id.startsWith('board-')) {
+        final bytes = pending['timeline'];
+        if (bytes is! Uint8List || bytes.length > 320 * 1024) throw const FormatException('스토리보드 자막을 확인하세요.');
+        final raw = jsonDecode(utf8.decode(bytes));
+        if (raw is! List || raw.isEmpty || raw.length > 200) throw const FormatException('스토리보드 컷 수를 확인하세요.');
+        if (raw.contains(null)) {
+          cues = await _pickBoardSrt(raw.length);
+          if (cues == null || !mounted) {
+            await Native.cancelFrames(id);
+            return;
+          }
+        } else {
+          cues = storyboardCues(raw, raw.length);
+        }
+      }
+      final data = await Native.takeFrames(id);
       if (data == null || !mounted) return;
-      final (dir, missing) = await importDirection(_root!, data.cast<String, dynamic>());
+      final transfer = data.cast<String, dynamic>();
+      final (dir, missing) = cues == null
+          ? await importDirection(_root!, transfer)
+          : await importStoryboard(_root!, transfer, cues, subtitle: await EditorController.lastSubtitle());
       if (!mounted) return;
       final route = _musicRoute;
       if (route != null && route.isCurrent) {
@@ -138,7 +185,7 @@ class _HomePageState extends State<HomePage> {
       if (!mounted) return;
       if (showing) ScaffoldMessenger.of(context).removeCurrentSnackBar();
       final ready = ModalRoute.of(context)?.isCurrent == true;
-      toast(context, '자동 배치 완료${missing == 0 ? "" : " · 미생성 $missing장 빈칸 유지"}${ready ? "" : " · 내 프로젝트에서 편집본을 여세요"}');
+      toast(context, '자동 배치 완료${cues == null ? '' : ' · 음악을 추가하세요'}${missing == 0 ? "" : " · 미생성 $missing장 빈칸 유지"}${ready ? "" : " · 내 프로젝트에서 편집본을 여세요"}');
       if (ready) unawaited(_open(dir));
     } catch (e) {
       if (mounted) {
@@ -318,8 +365,7 @@ class _HomePageState extends State<HomePage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (p.music)
-              ListTile(leading: const Icon(Icons.movie_outlined), title: const Text('일반 편집기에서 열기'), onTap: () => Navigator.pop(context, 'edit')),
+            if (p.music) ListTile(leading: const Icon(Icons.movie_outlined), title: const Text('일반 편집기에서 열기'), onTap: () => Navigator.pop(context, 'edit')),
             ListTile(leading: const Icon(Icons.edit), title: const Text('이름 바꾸기'), onTap: () => Navigator.pop(context, 'rename')),
             ListTile(leading: const Icon(Icons.copy), title: const Text('복제'), onTap: () => Navigator.pop(context, 'copy')),
             ListTile(

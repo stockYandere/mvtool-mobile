@@ -35,7 +35,8 @@ class _ExportSheet extends StatefulWidget {
 }
 
 class _ExportSheetState extends State<_ExportSheet> {
-  int _short = 1080;
+  late final int _sourceShort = c.project.width < c.project.height ? c.project.width : c.project.height;
+  late int _short = c.originalSize ? _sourceShort : 1080;
   int _fps = 30;
   bool _high = false;
   double? _progress;
@@ -169,8 +170,11 @@ class _ExportSheetState extends State<_ExportSheet> {
                 Wrap(
                   spacing: 8,
                   children: [
+                    if (c.originalSize)
+                      ChoiceChip(label: const Text('사진 원본'), selected: _short == _sourceShort, onSelected: (_) => setState(() => _short = _sourceShort)),
                     for (final (label, s) in [('720p', 720), ('1080p', 1080), ('2K', 1440)])
-                      ChoiceChip(label: Text(label), selected: _short == s, onSelected: (_) => setState(() => _short = s)),
+                      if (!c.originalSize || s != _sourceShort)
+                        ChoiceChip(label: Text(label), selected: _short == s, onSelected: (_) => setState(() => _short = s)),
                   ],
                 ),
                 const SizedBox(height: 12),

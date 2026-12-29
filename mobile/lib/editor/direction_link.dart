@@ -145,15 +145,94 @@ Future<(Directory, int)> importDirection(Directory root, Json transfer) async {
   final images = (transfer['pictures'] as Map).cast<String, String>();
   final project = assembleDirection(source, groups, images);
   final count = groups.fold<int>(0, (n, g) => n + (g['frames'] as List).length);
+  return _saveEdit(root, project, count - images.length, '편집 · ${meta["name"]}');
+}
+
+// A standalone board never loads or mutates an MVTool music project.
+List<Json> storyboardCues(List raw, int slots) {
+  if (slots < 1 || slots > 200 || raw.length != slots) throw FormatException('스토리보드 $slots컷과 자막 ${raw.length}줄이 달라요. 같은 개수의 SRT를 선택하세요.');
+  final cues = <Json>[];
+  var end = 0;
+  for (final row in raw) {
+    if (row is! Json ||
+        row['text'] is! String ||
+        row['start_ms'] is! int ||
+        row['end_ms'] is! int ||
+        row['start_ms'] < end ||
+        row['end_ms'] <= row['start_ms']) {
+      throw FormatException('${cues.length + 1}번 컷의 시간 또는 자막 겹침을 확인하세요.');
+    }
+    end = row['end_ms'];
+    cues.add({'start_ms': row['start_ms'], 'end_ms': end, 'text': row['text']});
+  }
+  return cues;
+}
+
+Future<(Directory, int)> importStoryboard(Directory root, Json transfer, List<Json> cues, {Json? subtitle}) async {
+  final images = (transfer['pictures'] as Map).cast<String, String>();
+  final sizes = transfer['sizes'] as Map;
+  final groups = <Json>[], lyrics = <Json>[];
+  String? first;
+  int at = 0;
+  void add(String id, int start, int end) {
+    groups.add({
+      'layout': 'cut',
+      'end_ms': end,
+      'frames': [
+        {'id': id, 'at_ms': start},
+      ],
+    });
+  }
+
+  for (var i = 0; i < cues.length; i++) {
+    final cue = cues[i];
+    final start = cue['start_ms'] as int;
+    if (start > at) {
+      if (groups.isNotEmpty && start - at <= 1000) {
+        groups.last['end_ms'] = start;
+      } else {
+        add('gap-$i', at, start);
+      }
+    }
+    final id = '${i + 1}-A';
+    if (images.containsKey(id)) first ??= id;
+    at = cue['end_ms'] as int;
+    add(id, start, at);
+    if ((cue['text'] as String).trim().isNotEmpty) lyrics.add(cue);
+  }
+  final size = sizes[first];
+  if (first == null || size is! List || size.length != 2 || size.any((n) => n is! int || n <= 0)) throw const FormatException('첫 그림의 해상도를 확인하세요.');
+  final project = assembleDirection(
+    {
+      'settings': {
+        'width': size[0],
+        'height': size[1],
+        'default_scene_ms': 2500,
+        'default_motion': 'None',
+        'default_transition': {'kind': 'None', 'duration_ms': 400},
+      },
+      'next_id': 1,
+      'media': <Json>[],
+      'lyrics': lyrics,
+      'subtitle': ?subtitle,
+    },
+    groups,
+    images,
+  );
+  return _saveEdit(root, project, cues.length - images.length, '스토리보드 · ${size[0]}×${size[1]}', originalSize: true);
+}
+
+Future<(Directory, int)> _saveEdit(Directory root, Json project, int missing, String name, {bool originalSize = false}) async {
   final target = Directory('${root.path}/${DateTime.now().millisecondsSinceEpoch}');
   final temp = await root.createTemp('assembling-');
   try {
     await File('${temp.path}/project.mvproj').writeAsString(jsonEncode(project), flush: true);
     await File('${temp.path}/meta.json').writeAsString(
       jsonEncode({
-        'name': '편집 · ${meta["name"]}',
+        'name': name,
+        if (originalSize) 'original_size': true,
         'updated': DateTime.now().millisecondsSinceEpoch,
-        'thumb': images.values.first,
+        'thumb': project.media.firstWhere((m) => m['kind'] == 'Image')['path'],
         'duration_ms': project.totalMs,
         'scenes': project.scenes.length,
         'aspect': [project.width, project.height],
@@ -165,5 +244,5 @@ Future<(Directory, int)> importDirection(Directory root, Json transfer) async {
     if (await temp.exists()) await temp.delete(recursive: true);
     rethrow;
   }
-  return (target, count - images.length);
+  return (target, missing);
 }

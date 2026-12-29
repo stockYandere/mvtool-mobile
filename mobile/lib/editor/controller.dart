@@ -647,6 +647,8 @@ class EditorController extends ChangeNotifier {
     _writeMeta();
   }
 
+  bool get originalSize => _meta['original_size'] == true;
+
   Json? get musicPlan => _meta['music_plan'] as Json?;
 
   void storeMusicPlan(Json plan) {

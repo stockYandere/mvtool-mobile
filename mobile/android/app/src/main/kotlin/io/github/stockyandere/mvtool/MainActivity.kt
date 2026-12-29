@@ -74,15 +74,24 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun pendingFrames(): Intent? = intent?.takeIf {
+        it.action == "io.github.stockyandere.mvtool.IMPORT_FRAMES" &&
+            it.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
+    }
+
     private fun takeFrames(incoming: Intent): Map<String, Any> {
         val id = incoming.getStringExtra("plan_id").orEmpty()
-        require(id.matches(Regex("[0-9]{10,18}-[a-f0-9]{24}"))) { "잘못된 연출 번호" }
-        val plan = File(filesDir, "projects/${id.substringBefore('-')}/direction.json")
-        require(plan.isFile && org.json.JSONObject(plan.readText()).optString("id") == id) {
-            "원본 음악 연출을 찾지 못했어요. 해당 연출을 다시 보내 주세요."
+        val standalone = id.matches(Regex("board-[a-f0-9]{32}"))
+        if (!standalone) {
+            require(id.matches(Regex("[0-9]{10,18}-[a-f0-9]{24}"))) { "잘못된 연출 번호" }
+            val plan = File(filesDir, "projects/${id.substringBefore('-')}/direction.json")
+            require(plan.isFile && org.json.JSONObject(plan.readText()).optString("id") == id) {
+                "원본 음악 연출을 찾지 못했어요. 해당 연출을 다시 보내 주세요."
+            }
         }
         val clip = requireNotNull(incoming.clipData)
-        require(clip.itemCount in 1..1000)
+        require(clip.itemCount in 1..(if (standalone) 200 else 1000))
+        val sizes = mutableMapOf<String,List<Int>>()
         val pictures = mutableMapOf<String,String>()
         try {
             for (i in 0 until clip.itemCount) {
@@ -90,10 +99,22 @@ class MainActivity : FlutterActivity() {
                 val parts = uri.pathSegments
                 require(uri.scheme == "content" && uri.authority == "com.example.novelaiaccount.r.mvframes" &&
                     parts.size == 3 && parts[0] == id && parts[1].matches(Regex("[0-9A-Z]+-[0-9A-Z]+")) && parts[1] !in pictures)
-                pictures[parts[1]] = importer.image(uri).getValue("path") as String
+                if (standalone) {
+                    require(parts[1].matches(Regex("[1-9][0-9]{0,2}-A")))
+                    require(parts[2].matches(Regex("img_[a-fA-F0-9]{16,64}[.](png|webp|jpg)")))
+                    // Copy the generated file as-is. The gallery importer resizes long edges.
+                    val path = importer.copy(uri).getValue("path") as String
+                    pictures[parts[1]] = path
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeFile(path, bounds)
+                    require(bounds.outWidth > 0 && bounds.outHeight > 0) { "사진 해상도를 읽을 수 없어요." }
+                    sizes[parts[1]] = listOf(bounds.outWidth, bounds.outHeight)
+                } else {
+                    pictures[parts[1]] = importer.image(uri).getValue("path") as String
+                }
                 main.post { channel.invokeMethod("importProgress", mapOf("done" to i+1, "total" to clip.itemCount)) }
             }
-            return mapOf("plan_id" to id, "pictures" to pictures)
+            return mapOf("plan_id" to id, "pictures" to pictures, "sizes" to sizes)
         } catch (e: Exception) {
             pictures.values.forEach { File(it).delete() }
             throw e
@@ -111,14 +132,22 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
             }
-            "takeFrames" -> {
-                val incoming = intent
-                if (incoming?.action != "io.github.stockyandere.mvtool.IMPORT_FRAMES" ||
-                    incoming.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) {
+            "pendingFrames" -> {
+                val incoming = pendingFrames()
+                if (incoming == null) result.success(null)
+                else {
+                    val timeline = incoming.getByteArrayExtra("storyboard")
+                    result.success(mapOf("id" to incoming.getStringExtra("plan_id"), "timeline" to timeline))
+                }
+            }
+            "takeFrames", "cancelFrames" -> {
+                val incoming = pendingFrames()
+                if (incoming == null || incoming.getStringExtra("plan_id") != call.argument<String>("id")) {
                     result.success(null)
                 } else {
                     setIntent(Intent())
-                    background(result) { takeFrames(incoming) }
+                    if (call.method == "cancelFrames") result.success(null)
+                    else background(result) { takeFrames(incoming) }
                 }
             }
             "appVersion" -> result.success(updater.version())

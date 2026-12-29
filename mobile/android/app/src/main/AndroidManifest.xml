@@ -42,6 +42,7 @@
                 <action android:name="io.github.stockyandere.mvtool.IMPORT_FRAMES"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:mimeType="application/vnd.mvtool.frames"/>
+                <data android:mimeType="application/vnd.mvtool.storyboard"/>
             </intent-filter>
         </activity>
         <provider

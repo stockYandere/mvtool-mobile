@@ -568,10 +568,14 @@ impl Engine {
                 })
             }
             "align_lyric_scenes" => self.edit(cmd, |p| Ok(json!(p.align_lyric_scenes()?))),
-            "import_srt" => {
+            "import_srt" | "read_srt" => {
                 let path: String = arg(cmd, "path")?;
                 let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
                 let lyrics = srt::parse_srt(&mv_media::decode_text(&bytes)).map_err(|e| e.to_string())?;
+                // Read timing for a new Pocket edit without disturbing the open project.
+                if op == "read_srt" {
+                    return Ok(json!({"lyrics": lyrics}));
+                }
                 self.edit(cmd, |p| {
                     p.lyrics = lyrics;
                     let count = p.scenes.iter().filter(|s| !s.is_empty()).count();
@@ -1230,6 +1234,9 @@ mod tests {
         let before = e.project();
         let file = std::env::temp_dir().join(format!("mv-align-{}.srt", std::process::id()));
         std::fs::write(&file, "1\n00:00:01,000 --> 00:00:02,000\na\n\n2\n00:00:02,100 --> 00:00:04,000\nb\n").unwrap();
+        let cues = run(&e, json!({"op":"read_srt","path":file}));
+        assert_eq!(cues["lyrics"][1]["start_ms"], 2100);
+        assert_eq!(e.project(), before);
         let r = run(&e, json!({"op":"import_srt","path":file}));
         std::fs::remove_file(file).unwrap();
         assert_eq!(r["result"]["placed"], 2);
