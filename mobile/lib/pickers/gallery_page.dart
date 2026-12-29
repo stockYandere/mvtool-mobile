@@ -8,12 +8,12 @@ import '../drag_select.dart';
 import '../platform.dart';
 import '../theme.dart';
 
-Future<List<Picked>> pickPhotos(BuildContext context, {bool multiple = true, String title = '사진 선택', int? requiredCount}) async {
+Future<List<Picked>> pickPhotos(BuildContext context, {bool multiple = true, String title = '사진 선택', int? requiredCount, int? maxCount}) async {
   final photos = await Navigator.of(context).push<List<Picked>>(
     PageRouteBuilder(
       transitionDuration: Duration.zero,
       reverseTransitionDuration: Duration.zero,
-      pageBuilder: (_, _, _) => PhotoPicker(title: title, requiredCount: multiple ? requiredCount : 1),
+      pageBuilder: (_, _, _) => PhotoPicker(title: title, requiredCount: multiple ? requiredCount : 1, maxCount: maxCount),
     ),
   );
   return photos ?? const [];
@@ -22,9 +22,10 @@ Future<List<Picked>> pickPhotos(BuildContext context, {bool multiple = true, Str
 /// A page is always 80 items. Selection order is independent of album,
 /// sort direction and page, so it also determines SRT numbering.
 class PhotoPicker extends StatefulWidget {
-  const PhotoPicker({super.key, required this.title, this.requiredCount});
+  const PhotoPicker({super.key, required this.title, this.requiredCount, this.maxCount});
   final String title;
   final int? requiredCount;
+  final int? maxCount;
 
   @override
   State<PhotoPicker> createState() => _PhotoPickerState();
@@ -40,6 +41,7 @@ class _PhotoPickerState extends State<PhotoPicker> {
   bool removing = false, loading = true, importing = false, partial = false, oldest = false;
   String? error;
   int get pages => math.max(1, (items.length + size - 1) ~/ size);
+  int? get limit => widget.requiredCount ?? widget.maxCount;
   bool get single => widget.requiredCount == 1;
 
   @override
@@ -109,7 +111,7 @@ class _PhotoPickerState extends State<PhotoPicker> {
 
   void _range(List<String> shown, int start, int end) {
     final next = dragSelection(base, shown, start, end, removing);
-    setState(() => selected = widget.requiredCount == null ? next : next.take(widget.requiredCount!).toList());
+    setState(() => selected = limit == null ? next : next.take(limit!).toList());
   }
 
   void _tap(String uri) {
@@ -118,7 +120,7 @@ class _PhotoPickerState extends State<PhotoPicker> {
       _finish();
       return;
     }
-    if (!selected.contains(uri) && selected.length == widget.requiredCount) {
+    if (!selected.contains(uri) && selected.length == limit) {
       toast(context, '필요한 장수를 모두 골랐어요. 번호를 누르면 선택이 해제됩니다.');
       return;
     }
@@ -131,7 +133,7 @@ class _PhotoPickerState extends State<PhotoPicker> {
   Widget build(BuildContext context) {
     final shown = items.skip(page * size).take(size).toList();
     final ready = selected.isNotEmpty && (widget.requiredCount == null || selected.length == widget.requiredCount);
-    final count = widget.requiredCount == null ? '${selected.length}장' : '${selected.length}/${widget.requiredCount}장';
+    final count = limit == null ? '${selected.length}장' : '${selected.length}/${limit}장';
     return PopScope(
       canPop: !importing,
       child: Scaffold(

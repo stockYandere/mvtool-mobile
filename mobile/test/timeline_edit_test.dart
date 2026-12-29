@@ -155,7 +155,7 @@ void main() {
     expect(find.text('스티커').hitTestable(), findsOneWidget);
   });
 
-  testWidgets('five gap tools fit at 360dp and an unavailable entrance leaves no gap', (tester) async {
+  testWidgets('a legacy gap layout keeps just the four actions with one fill button', (tester) async {
     final project = _fixture();
     project.scenes[1]['cells'] = <Json>[];
     final c = EditorController(_Recorder(), Directory.systemTemp, project);
@@ -170,10 +170,83 @@ void main() {
       child: Builder(builder: (context) => ToolBar(tools: Tools(c, () => context))),
     ))));
     expect(find.text('등장'), findsNothing);
-    for (final label in ['사진 넣기', '분할', '배치', '사진 교체', '빈 곳 없애기']) {
+    expect(find.text('사진 교체'), findsNothing);
+    for (final label in ['사진 넣기', '분할', '배치', '빈 곳 없애기']) {
       expect(find.text(label).hitTestable(), findsOneWidget);
     }
-    expect(tester.state<ScrollableState>(find.byType(Scrollable)).position.maxScrollExtent, closeTo(0, .01));
+    expect(find.byType(Scrollable), findsNothing);
+    expect(tester.getSize(find.byType(ToolBar)).height, 44);
+    expect(ToolGroup.gap.defaults, [ToolCode.fill, ToolCode.split, ToolCode.layout, ToolCode.gapDelete]);
+  });
+
+  test('single-photo gap replacement migrates without restoring hidden actions', () {
+    final layout = ToolLayout.read(ToolGroup.gap, {
+      'gap': {
+        'visible': ['layout', 'replace', 'gapDelete', 'motion'],
+        'stored': ['fill', 'split', 'entrance'],
+      },
+    });
+    expect(layout.visible, [ToolCode.layout, ToolCode.fill, ToolCode.gapDelete]);
+    expect(layout.stored, [ToolCode.split]);
+  });
+
+  testWidgets('eight photo tools fit in two rows at 360dp in the configured order', (tester) async {
+    final c = EditorController(_Recorder(), Directory.systemTemp, _fixture());
+    addTearDown(c.dispose);
+    const kept = [
+      ToolCode.replace, ToolCode.delete, ToolCode.split, ToolCode.layout,
+      ToolCode.entrance, ToolCode.motion, ToolCode.rotate, ToolCode.transition,
+    ];
+    c.toolLayouts = {
+      'photo': ToolLayout(kept, ToolGroup.photo.defaults.where((code) => !kept.contains(code)).toList()).toJson(),
+    };
+    c.select(Sel.scene, scene: 1);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SizedBox(
+      width: 360,
+      child: ListenableBuilder(listenable: c, builder: (context, _) => ToolBar(tools: Tools(c, () => context))),
+    ))));
+    expect(find.byType(Scrollable), findsNothing);
+    expect(find.text('더보기'), findsNothing);
+    for (final code in kept) {
+      expect(find.text(code.label).hitTestable(), findsOneWidget);
+    }
+    final first = tester.getCenter(find.text('사진 교체'));
+    final second = tester.getCenter(find.text('등장'));
+    expect(second.dy, greaterThan(first.dy));
+    expect(tester.getCenter(find.text('배치')).dy, closeTo(first.dy, 1));
+    expect(tester.getCenter(find.text('전환')).dy, closeTo(second.dy, 1));
+    c.select(Sel.scene, scene: 0);
+    await tester.pump();
+    expect(find.text('전환'), findsNothing);
+    expect(find.text('회전').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('More starts at nine and only offers executable, unstored actions', (tester) async {
+    final engine = _Recorder();
+    final c = EditorController(engine, Directory.systemTemp, _fixture());
+    addTearDown(c.dispose);
+    c.toolLayouts = {
+      'photo': {
+        'stored': ['look'],
+      },
+    };
+    c.select(Sel.scene, scene: 0);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SizedBox(
+      width: 360,
+      child: Builder(builder: (context) => ToolBar(tools: Tools(c, () => context))),
+    ))));
+    expect(find.text('채우기/맞춤').hitTestable(), findsOneWidget);
+    expect(find.text('회전'), findsNothing);
+    await tester.tap(find.text('더보기'));
+    await tester.pumpAndSettle();
+    expect(find.text('회전').hitTestable(), findsOneWidget);
+    expect(find.text('전환'), findsNothing);
+    expect(find.text('필터'), findsNothing);
+    expect(find.text('앞으로'), findsNothing);
+    await tester.tap(find.text('복제'));
+    await tester.pumpAndSettle();
+    expect(engine.calls.single.$1, 'duplicate');
+    expect(find.text('복제'), findsNothing);
   });
 
   test('nearest exact SRT boundary wins, even when a cut was visited first', () {

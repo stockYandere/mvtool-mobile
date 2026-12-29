@@ -85,19 +85,7 @@ enum ToolGroup {
   gap('빈칸', [
     ToolCode.fill,
     ToolCode.split,
-    ToolCode.duration,
     ToolCode.layout,
-    ToolCode.entrance,
-    ToolCode.replace,
-    ToolCode.motion,
-    ToolCode.fit,
-    ToolCode.rotate,
-    ToolCode.reset,
-    ToolCode.look,
-    ToolCode.transition,
-    ToolCode.duplicate,
-    ToolCode.earlier,
-    ToolCode.later,
     ToolCode.gapDelete,
   ]),
   range('다중 선택', [
@@ -186,7 +174,11 @@ class ToolLayout {
     List<ToolCode> take(String key) {
       final ids = raw is Map ? raw[key] : null;
       if (ids is! List) return [];
-      return ids.map(remaining.remove).whereType<ToolCode>().toList();
+      // Old gap layouts may have kept only the single-photo replacement.
+      return [
+        for (final id in ids)
+          if (remaining.remove(group == ToolGroup.gap && id == 'replace' ? 'fill' : id) case final code?) code,
+      ];
     }
 
     final visible = take('visible');

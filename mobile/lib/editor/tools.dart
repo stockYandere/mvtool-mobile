@@ -156,9 +156,12 @@ class Tools {
   }
 
   /// Photos for one empty slot: they share its time, nothing else moves.
-  Future<void> fillGap(int scene) async {
+  Future<void> fillGap(int scene, [int cell = 0]) async {
     c.pause();
     c.select(Sel.scene, scene: scene);
+    // A prepared grid or drawing is a spatial layout, not consecutive scenes.
+    final count = sceneRegions(c.project.scenes[scene]).length;
+    if (count > 1) return _pickCells(scene, cell.clamp(0, count - 1), maxCount: count);
     final picked = await pickPhotos(context, title: '빈 곳에 넣을 사진');
     if (picked.isEmpty) return;
     final r = await _run('fill_gap', {
@@ -185,9 +188,13 @@ class Tools {
   /// Photos into a scene's cells: the tapped [cell] first, then the empty ones;
   /// extra photos become new scenes of the same layout right after it.
   Future<void> fillCells(int scene, int cell) async {
-    if (isEmptyScene(c.project.scenes[scene])) return fillGap(scene);
+    if (isEmptyScene(c.project.scenes[scene])) return fillGap(scene, cell);
     c.pause();
-    final picked = await pickPhotos(context, title: '칸에 넣을 사진');
+    await _pickCells(scene, cell);
+  }
+
+  Future<void> _pickCells(int scene, int cell, {int? maxCount}) async {
+    final picked = await pickPhotos(context, title: '칸에 넣을 사진', maxCount: maxCount);
     if (picked.isEmpty) return;
     final added = await _run('fill_cells', {
       'scene': scene,
@@ -835,32 +842,32 @@ class Tools {
     switch (c.sel) {
       case Sel.scene:
         final scene = c.selectedScene;
-        final empty = scene != null && isEmptyScene(scene);
+        if (scene == null) return [];
+        if (isEmptyScene(scene)) {
+          return [
+            ToolItem(ToolCode.fill, () => fillGap(c.scene!, c.cell ?? 0)),
+            ToolItem(ToolCode.split, split),
+            ToolItem(ToolCode.layout, sceneTemplate),
+            ToolItem(ToolCode.gapDelete, deleteScene),
+          ];
+        }
         return [
-          if (empty)
-            ToolItem(ToolCode.fill, () => fillGap(c.scene!))
-          else ...[
-            ToolItem(ToolCode.replace, replacePhoto),
-            ToolItem(ToolCode.delete, deleteScene),
-          ],
+          ToolItem(ToolCode.replace, replacePhoto),
+          ToolItem(ToolCode.delete, deleteScene),
           ToolItem(ToolCode.split, split),
           ToolItem(ToolCode.duration, duration),
           ToolItem(ToolCode.layout, sceneTemplate),
-          ToolItem(ToolCode.entrance, c.openEntrances, enabled: scene != null && !empty),
-          if (empty) ToolItem(ToolCode.replace, replacePhoto),
-          if (!empty) ...[
-            ToolItem(ToolCode.motion, motion),
-            ToolItem(ToolCode.fit, fitToggle),
-            ToolItem(ToolCode.rotate, rotate),
-            ToolItem(ToolCode.reset, resetFraming),
-          ],
+          ToolItem(ToolCode.entrance, c.openEntrances),
+          ToolItem(ToolCode.motion, motion),
+          ToolItem(ToolCode.fit, fitToggle),
+          ToolItem(ToolCode.rotate, rotate),
+          ToolItem(ToolCode.reset, resetFraming),
           ToolItem(ToolCode.look, sceneLook),
           ToolItem(ToolCode.transition, sceneTransition, enabled: (c.scene ?? 0) > 0),
           ToolItem(ToolCode.duplicate, duplicate),
           ToolItem(ToolCode.earlier, () => move(-1), enabled: (c.scene ?? 0) > 0),
           ToolItem(ToolCode.later, () => move(1), enabled: (c.scene ?? 0) < c.project.scenes.length - 1),
-          if (empty) ToolItem(ToolCode.gapDelete, deleteScene),
-          if (scene != null && !empty) ToolItem(ToolCode.pullOut, pullOut),
+          ToolItem(ToolCode.pullOut, pullOut),
         ];
       case Sel.range:
         return [
@@ -936,60 +943,113 @@ class ToolBar extends StatelessWidget {
   const ToolBar({super.key, required this.tools});
   final Tools tools;
 
+  Widget _button(IconData icon, String label, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 18),
+                const SizedBox(width: 4),
+                Text(label, style: const TextStyle(fontSize: 12), maxLines: 1, softWrap: false),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _more(BuildContext context, List<ToolItem> rest) async {
+    final chosen = await showModalBottomSheet<ToolItem>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: GridView.count(
+          shrinkWrap: true,
+          crossAxisCount: 3,
+          mainAxisSpacing: 4,
+          crossAxisSpacing: 4,
+          childAspectRatio: 2,
+          padding: const EdgeInsets.all(12),
+          children: [
+            for (final item in rest) _button(item.icon, item.label, () => Navigator.pop(sheet, item)),
+          ],
+        ),
+      ),
+    );
+    if (context.mounted && chosen != null) chosen.onTap();
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = tools.c;
-    final group = tools.group;
-    // Apply availability before layout so disabled actions occupy no space.
     final actions = {for (final item in tools.items()) if (item.enabled) item.code: item};
-    final layout = ToolLayout.read(group, c.toolLayouts);
+    final layout = ToolLayout.read(tools.group, c.toolLayouts);
     final items = layout.visible.map((code) => actions[code]).whereType<ToolItem>().toList();
     if (items.isEmpty && c.sel == Sel.none) return const SizedBox.shrink();
-    return Container(
+    final buttons = [
+      for (final item in items.take(8)) _button(item.icon, item.label, item.onTap),
+    ];
+    final rows = buttons.length > 4 ? 2 : 1;
+    final columns = (buttons.length / rows).ceil();
+    return Material(
       color: panel,
       child: SafeArea(
         top: false,
         child: SizedBox(
-          height: 72,
+          height: rows * 44.0,
           child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (c.sel != Sel.none)
-                InkWell(
-                  onTap: c.deselect,
-                  child: const SizedBox(width: 48, child: Icon(Icons.keyboard_arrow_down, size: 28)),
-                ),
-              if (items.isNotEmpty)
-                Expanded(
-                  child: LayoutBuilder(
-                    builder: (context, bounds) {
-                      final width = ((bounds.maxWidth - 8) / items.length).clamp(48.0, 66.0).toDouble();
-                      return ListView(
-                        key: ValueKey((group, c.selectedScene?['id'])),
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        children: [
-                          for (final item in items)
-                            InkWell(
-                              onTap: item.onTap,
-                              borderRadius: BorderRadius.circular(8),
-                              child: SizedBox(
-                                width: width,
-                                child: Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Icon(item.icon, size: 24),
-                                    const SizedBox(height: 5),
-                                    FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(item.label, style: const TextStyle(fontSize: 11), maxLines: 1, softWrap: false),
-                                    ),
-                                  ],
-                                ),
+              if (c.sel != Sel.none || items.length > 8)
+                SizedBox(
+                  width: 44,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (c.sel != Sel.none)
+                        Expanded(
+                          child: InkWell(onTap: c.deselect, child: const Icon(Icons.keyboard_arrow_down, size: 26)),
+                        ),
+                      if (items.length > 8)
+                        Expanded(
+                          child: InkWell(
+                            onTap: () => _more(context, items.sublist(8)),
+                            child: const FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.more_horiz, size: 20),
+                                  Text('더보기', style: TextStyle(fontSize: 11)),
+                                ],
                               ),
                             ),
-                        ],
-                      );
-                    },
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              if (buttons.isNotEmpty)
+                Expanded(
+                  child: Column(
+                    children: [
+                      for (var row = 0; row < rows; row++)
+                        Expanded(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (final button in buttons.skip(row * columns).take(columns)) Expanded(child: button),
+                            ],
+                          ),
+                        ),
+                    ],
                   ),
                 ),
             ],
