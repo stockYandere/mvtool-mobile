@@ -177,7 +177,7 @@ class ToolLayout {
       // Old gap layouts may have kept only the single-photo replacement.
       return [
         for (final id in ids)
-          if (remaining.remove(group == ToolGroup.gap && id == 'replace' ? 'fill' : id) case final code?) code,
+          ?remaining.remove(group == ToolGroup.gap && id == 'replace' ? 'fill' : id),
       ];
     }
 

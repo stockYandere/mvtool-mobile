@@ -133,7 +133,7 @@ class _PhotoPickerState extends State<PhotoPicker> {
   Widget build(BuildContext context) {
     final shown = items.skip(page * size).take(size).toList();
     final ready = selected.isNotEmpty && (widget.requiredCount == null || selected.length == widget.requiredCount);
-    final count = limit == null ? '${selected.length}장' : '${selected.length}/${limit}장';
+    final count = limit == null ? '${selected.length}장' : '${selected.length}/$limit장';
     return PopScope(
       canPop: !importing,
       child: Scaffold(
