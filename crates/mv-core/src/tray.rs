@@ -3,7 +3,8 @@
 
 use std::collections::HashSet;
 
-use crate::model::{Cell, MediaId, MediaKind, Project};
+use crate::model::{Cell, MIN_SCENE_MS, MediaId, MediaKind, Project, SceneId};
+use crate::template::Template;
 
 impl Project {
     fn cell_media(&self) -> HashSet<MediaId> {
@@ -58,6 +59,95 @@ impl Project {
             }
         }
         self.photo_tray = Some(tray);
+    }
+
+    /// A timeline drag moves the picture and its composition. The time,
+    /// identity, transition and final fade of each destination stay in place.
+    pub fn drop_shot(&mut self, from: SceneId, onto: SceneId, side: i8) -> Result<usize, String> {
+        let src = self.scenes.iter().position(|s| s.id == from && !s.is_empty()).ok_or("옮길 사진이 없어요")?;
+        let target = self.scenes.iter().position(|s| s.id == onto).ok_or("위치를 다시 골라 주세요")?;
+        if src == target {
+            return Ok(src);
+        }
+        let mut order: Vec<usize> = (src.min(target)..=src.max(target)).filter(|&i| !self.scenes[i].is_empty()).collect();
+        if side == 0 || self.scenes[target].is_empty() {
+            order = vec![src, target];
+        } else if (src < target && side < 0) || (src > target && side > 0) {
+            order.retain(|&i| i != target);
+        }
+        let dest = if order[0] == src { *order.last().unwrap() } else { order[0] };
+        let mut shots: Vec<_> = order.iter().map(|&i| self.scenes[i].clone()).collect();
+        if src < target {
+            shots.rotate_left(1);
+        } else {
+            shots.rotate_right(1);
+        }
+        for (i, mut shot) in order.into_iter().zip(shots) {
+            let slot = &self.scenes[i];
+            if slot.duration_ms < shot.duration_ms {
+                for cell in &mut shot.cells {
+                    if let Some(entrance) = &mut cell.entrance
+                        && let Some(start) = &mut entrance.start_ms
+                        && *start >= 0
+                    {
+                        *start = (*start as u128 * slot.duration_ms as u128 / shot.duration_ms as u128) as i64;
+                    }
+                }
+            }
+            shot.id = slot.id;
+            shot.duration_ms = slot.duration_ms;
+            shot.transition = slot.transition;
+            shot.fade_out_ms = slot.fade_out_ms;
+            self.scenes[i] = shot;
+        }
+        Ok(dest)
+    }
+
+    /// Explicit tray drop. Take adjacent instrumental space first. When cues
+    /// are locked and there's no space, subdivide the touched shot only.
+    pub fn drop_tray(&mut self, target: SceneId, after: bool, ids: &[MediaId]) -> Result<usize, String> {
+        let i = self.scenes.iter().position(|s| s.id == target).ok_or("넣을 위치를 다시 골라 주세요")?;
+        if ids.is_empty() || ids.iter().any(|&id| self.media(id).is_none_or(|m| m.kind != MediaKind::Image)) {
+            return Err("사진을 찾을 수 없어요".into());
+        }
+        if self.scenes[i].is_empty() && self.scenes[i].cell_count() == 1 {
+            return Ok(self.fill_slot(i, ids)?.start);
+        }
+        let cut = i + usize::from(after);
+        let neighbor = if after { Some(i + 1) } else { i.checked_sub(1) };
+        if let Some(k) = neighbor
+            && let Some(gap) = self.scenes.get(k).filter(|s| s.is_empty() && s.cell_count() == 1)
+        {
+            let start = self.scene_start_ms(k);
+            if !self.lyrics.iter().any(|l| l.start_ms < start + gap.duration_ms && l.end_ms > start) {
+                return Ok(self.fill_slot(k, ids)?.start);
+            }
+        }
+        if self.cue_edges().is_empty() {
+            return Ok(self.insert_images(cut, ids, Template::Single).start);
+        }
+        let width = self.scenes[i].duration_ms;
+        let parts = ids.len() as u64 + 1;
+        if width / parts < MIN_SCENE_MS {
+            return Err("이 구간이 너무 짧아요. 사진 수를 줄여 주세요".into());
+        }
+        let added = self.insert_images(cut, ids, Template::Single);
+        let mut elapsed = 0;
+        for k in 0..parts {
+            let end = width * (k + 1) / parts;
+            self.scenes[i + k as usize].duration_ms = end - elapsed;
+            elapsed = end;
+        }
+        if after {
+            let last = added.end - 1;
+            self.scenes[last].fade_out_ms = self.scenes[i].fade_out_ms;
+            self.scenes[i].fade_out_ms = 0;
+        } else {
+            let old = added.end;
+            self.scenes[i].transition = self.scenes[old].transition;
+            self.scenes[old].transition = Default::default();
+        }
+        Ok(added.start)
     }
 
     /// Puts a photo into a cell with the default framing (fill, no zoom, centred,

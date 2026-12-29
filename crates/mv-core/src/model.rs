@@ -289,6 +289,8 @@ pub struct Cell {
     pub pan_x: f32,
     pub pan_y: f32,
     pub motion: Motion,
+    /// None uses the project-wide strength.
+    pub motion_amount: Option<f32>,
     /// Quarter turns clockwise (0 – 3), for pictures saved sideways.
     pub rotate: u8,
     /// Keyframes for [`Motion::Custom`].
@@ -308,6 +310,7 @@ impl Default for Cell {
             pan_x: 0.0,
             pan_y: 0.0,
             motion: Motion::Auto,
+            motion_amount: None,
             rotate: 0,
             start_view: View::default(),
             end_view: View { zoom: 1.15, ..View::default() },
@@ -373,6 +376,8 @@ pub struct Scene {
     pub cells: Vec<Cell>,
     #[serde(default)]
     pub transition: Transition,
+    #[serde(default)]
+    pub fade_out_ms: u64,
     /// Colour look for this scene only; `None` uses the project look.
     #[serde(default)]
     pub look: Option<Look>,

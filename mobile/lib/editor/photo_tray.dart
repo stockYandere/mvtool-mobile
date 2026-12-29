@@ -1,7 +1,7 @@
 // The photo tray under the preview: photos of the project that sit in no cell.
 // Swipe sideways to scroll. Drag a photo up onto a cell of the preview (an
 // occupied cell swaps, its photo comes back to the tray) or down onto the
-// timeline (a new scene at that cut). A tap fills the next empty cell.
+// timeline (a new scene at that cut). A tap replaces the selected photo, or fills the next empty cell.
 // Long-press and drag sideways chooses several photos; dragging one of them
 // (or [넣기]) then places them all, in the order they were chosen.
 
@@ -173,7 +173,8 @@ class _PhotoTrayState extends State<PhotoTray> {
   }
 }
 
-/// Puts tray photos into the scene on screen: its first empty cell onwards (the
+/// A single tap targets the selection, even when the playhead is elsewhere.
+/// Otherwise put tray photos into the scene on screen: its first empty cell onwards (the
 /// rest become scenes of its layout after it), or else as new scenes right after it.
 Future<void> placeTrayPhotos(BuildContext context, EditorController c, List<int> ids) async {
   if (c.playing) c.pause();
@@ -182,6 +183,15 @@ Future<void> placeTrayPhotos(BuildContext context, EditorController c, List<int>
   }
 
   final p = c.project;
+  final shot = c.selectedScene;
+  if (ids.length == 1 && shot != null) {
+    final replaced = await c.tryRun('tray_replace', {'target_id': shot['id'], 'cell': c.cell, 'media': ids.single}, error);
+    if (replaced is int && context.mounted) {
+      if (c.project.sceneAt(c.playhead.value) != replaced) c.seek(c.project.sceneStart(replaced));
+      c.selectTray(const []);
+    }
+    return;
+  }
   final i = p.sceneAt(c.playhead.value);
   if (i == null) {
     await _insert(c, ids, 0, error);
@@ -270,6 +280,7 @@ class _TrayPhotoState extends State<_TrayPhoto> {
       ),
     );
     Overlay.of(context).insert(_ghost!);
+    _move(at);
     setState(() {});
   }
 
@@ -298,7 +309,16 @@ class _TrayPhotoState extends State<_TrayPhoto> {
         await c.tryRun('tray_fill', {'media': carry, 'scene': target.$1, 'cell': target.$2}, _error);
       }
     } else if (cut != null) {
-      await _insert(c, carry, cut, _error);
+      final shots = c.project.scenes;
+      if (shots.isEmpty) {
+        await _insert(c, carry, 0, _error);
+      } else if (cut.scene < shots.length) {
+        final placed = await c.tryRun('drop_tray', {'media': carry, 'target_id': shots[cut.scene]['id'], 'after': cut.after}, _error);
+        if (placed is int) {
+          c.select(Sel.scene, scene: placed);
+          c.seek(c.project.sceneStart(placed));
+        }
+      }
     } else {
       return;
     }

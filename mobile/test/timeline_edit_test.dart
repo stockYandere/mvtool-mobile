@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mvtool/editor/controller.dart';
 import 'package:mvtool/editor/timeline.dart';
+import 'package:mvtool/editor/photo_tray.dart';
 import 'package:mvtool/editor/timeline_snap.dart';
 import 'package:mvtool/editor/tool_layout.dart';
 import 'package:mvtool/editor/tool_layout_page.dart';
@@ -332,6 +333,109 @@ void main() {
     await tester.tap(find.text('전체 적용'));
     await tester.pumpAndSettle();
     expect(engine.calls.map((e) => e.$1), ['set_scene', 'set_scenes', 'set_all_transitions']);
+  });
+
+  testWidgets('tray tap uses selected photo even away from playhead', (tester) async {
+    final engine = _Recorder();
+    final p = _fixture()..['photo_tray'] = [8];
+    final c = EditorController(engine, Directory.systemTemp, p);
+    addTearDown(c.dispose);
+    c.select(Sel.scene, scene: 2);
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    await placeTrayPhotos(tester.element(find.byType(Scaffold)), c, [8]);
+    expect(engine.calls.single.$1, 'tray_replace');
+    expect(engine.calls.single.$2['target_id'], 3);
+    expect(engine.calls.single.$2['media'], 8);
+  });
+
+  testWidgets('lift first swaps or inserts just one shot, sideways still selects', (tester) async {
+    final engine = _Recorder();
+    final p = _fixture();
+    final c = EditorController(engine, Directory.systemTemp, p);
+    addTearDown(c.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Timeline(c: c, onAddPhotos: () {}, onFillGap: (_) {}),
+        ),
+      ),
+    );
+    final mid = tester.getSize(find.byType(Timeline)).width / 2;
+    c.seek(4000);
+    for (final side in [0, -1, 1]) {
+      final g = await tester.startGesture(Offset(mid + 150, 55));
+      await tester.pump(const Duration(milliseconds: 610));
+      await g.moveBy(const Offset(0, -24));
+      await tester.pump();
+      await g.moveTo(Offset(mid - 150 + side * 42, 45));
+      await tester.pump();
+      expect(c.sel, Sel.scene);
+      expect(c.range, isNull);
+      expect(
+        find.text(
+          side == 0
+              ? '서로 교환'
+              : side < 0
+              ? '왼쪽 삽입'
+              : '오른쪽 삽입',
+        ),
+        findsOneWidget,
+      );
+      await g.up();
+      await tester.pump();
+      expect(engine.calls.last.$1, 'drop_shot');
+      expect(engine.calls.last.$2, {'from_id': 4, 'onto_id': 1, 'side': side});
+    }
+    final g = await tester.startGesture(Offset(mid + 150, 55));
+    await tester.pump(const Duration(milliseconds: 610));
+    await g.moveBy(const Offset(-300, 0));
+    await g.up();
+    await tester.pump();
+    expect(c.range, (0, 3));
+    expect(engine.calls, hasLength(3));
+  });
+
+  testWidgets('motion strength is local and fade-out also works on the last shot', (tester) async {
+    final engine = _Recorder();
+    final p = _fixture();
+    final c = EditorController(engine, Directory.systemTemp, p);
+    addTearDown(c.dispose);
+    c.select(Sel.scene, scene: 3);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) {
+              final tools = Tools(c, () => context);
+              return ToolBar(tools: tools);
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('움직임'));
+    await tester.pumpAndSettle();
+    expect(find.text('움직임 · 이 사진'), findsOneWidget);
+    await tester.tap(find.text('확대'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(Slider));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('이 사진에 적용'));
+    await tester.pumpAndSettle();
+    expect(engine.calls.last.$2['index'], 3);
+    final cell = engine.calls.last.$2['scene']['cells'][0];
+    expect(cell['motion'], 'ZoomIn');
+    expect(cell['motion_amount'], closeTo(.25, .02));
+    await tester.tap(find.text('더보기'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('페이드아웃'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('0.5초'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('이 장면에 적용'));
+    await tester.pumpAndSettle();
+    expect(engine.calls.last.$2['scene']['fade_out_ms'], 500);
+    expect(engine.calls.last.$2['index'], 3);
   });
 
   testWidgets('split selects the second half with no completion bar and restoration targets an explicit line', (tester) async {

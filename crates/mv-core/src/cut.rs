@@ -89,6 +89,7 @@ impl Project {
                     media: Some(id),
                     fit: cell.fit,
                     motion: cell.motion,
+                    motion_amount: cell.motion_amount,
                     entrance: cell.entrance,
                     entrance_order: cell.entrance_order,
                     ..crate::Cell::default()

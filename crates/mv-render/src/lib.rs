@@ -58,7 +58,7 @@ pub fn place(cell: &mv_core::Cell, motion: Motion, amount: f32, m: f32, rect: mv
         Fit::Contain => (rect.w / iw).min(rect.h / ih),
     };
     let m = m.clamp(0.0, 1.0);
-    let amount = amount.clamp(0.0, 0.5);
+    let amount = cell.motion_amount.unwrap_or(amount).clamp(0.0, 0.5);
     let (mut px, mut py) = (cell.pan_x.clamp(-1.0, 1.0), cell.pan_y.clamp(-1.0, 1.0));
     let mut zoom = cell.zoom;
     if motion == Motion::Custom {
@@ -227,11 +227,22 @@ impl Renderer {
         target.fill(tiny_skia::Color::from_rgba8(bg.0, bg.1, bg.2, 255));
         let (w, h) = (target.width() as f32, target.height() as f32);
 
+        let mut final_fade = 0;
         if let Some((i, local)) = project.scene_at(t_ms) {
             let scene = &project.scenes[i];
             let tr = scene.transition;
             let in_transition = i > 0 && tr.kind != TransitionKind::None && tr.duration_ms > 0 && local < tr.duration_ms;
-            if in_transition {
+            if in_transition && project.scenes[i - 1].fade_out_ms > 0 {
+                // The previous shot ended black. Never flash it back into view.
+                target.fill(tiny_skia::Color::BLACK);
+                let p = ease(local as f32 / tr.duration_ms as f32);
+                let (a, x, y) = match tr.kind {
+                    TransitionKind::SlideLeft => (1.0, (1.0 - p) * w, 0.0),
+                    TransitionKind::SlideUp => (1.0, 0.0, (1.0 - p) * h),
+                    _ => (p, 0.0, 0.0),
+                };
+                self.draw_scene(project, images, scene, i, local, target, a, x, y, quality);
+            } else if in_transition {
                 let prev = &project.scenes[i - 1];
                 // The previous scene keeps moving through the transition.
                 let prev_local = prev.duration_ms + local;
@@ -265,6 +276,16 @@ impl Renderer {
             } else {
                 self.draw_scene(project, images, scene, i, local, target, 1.0, 0.0, 0.0, quality);
             }
+            let fade = scene.fade_out_ms.min(scene.duration_ms);
+            let remaining = scene.duration_ms.saturating_sub(local);
+            if fade > 0 && remaining <= fade {
+                // Cover even the last exported frame, which may be sampled
+                // almost a full frame before the end of the shot.
+                let frame = 1000_u64.div_ceil(project.settings.fps.max(1) as u64);
+                let span = fade.saturating_sub(frame).max(1);
+                let progress = ((fade - remaining) as f32 / span as f32).min(1.0);
+                final_fade = (255.0 * ease(progress)).round() as u8;
+            }
         }
 
         for o in project.overlays.iter().filter(|o| o.start_ms <= t_ms && t_ms < o.end_ms) {
@@ -284,6 +305,16 @@ impl Renderer {
                 self.text.draw_subtitle(target, &text, st, alpha, fx);
             }
         }
+        if final_fade > 0 {
+            Self::blacken(target, final_fade);
+        }
+    }
+
+    fn blacken(target: &mut Pixmap, alpha: u8) {
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(0, 0, 0, alpha);
+        let bounds = Rect::from_xywh(0.0, 0.0, target.width() as f32, target.height() as f32).unwrap();
+        target.fill_rect(bounds, &paint, Transform::identity(), None);
     }
 
     /// The style a text overlay is drawn with: the subtitle look, its own size and colour.
@@ -545,6 +576,40 @@ mod tests {
         let a = place(&Cell::default(), Motion::PanLeft, 0.2, 0.0, rect, 100.0, 100.0);
         let b = place(&Cell::default(), Motion::PanLeft, 0.2, 1.0, rect, 100.0, 100.0);
         assert!((a.x - 0.0).abs() < 1e-4 && (b.x + 20.0).abs() < 1e-4, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn independent_motion_strength_and_final_fade_over_all_layers() {
+        let rect = mv_core::Rect::new(0.0, 0.0, 100.0, 100.0);
+        let cell = Cell { motion_amount: Some(0.25), ..Default::default() };
+        assert_eq!(place(&cell, Motion::ZoomIn, 0.0, 1.0, rect, 100.0, 100.0).w, 125.0);
+        assert_eq!(place(&Cell::default(), Motion::ZoomIn, 0.0, 1.0, rect, 100.0, 100.0).w, 100.0);
+        let mut p = Project::new(80, 40);
+        let a = p.add_media("a", "a", MediaKind::Image, None);
+        let b = p.add_media("b", "b", MediaKind::Image, None);
+        p.insert_images(0, &[a, b], Template::Single);
+        p.scenes[0].fade_out_ms = 1000;
+        p.scenes[1].fade_out_ms = 500;
+        p.scenes[1].transition = mv_core::Transition { kind: TransitionKind::Crossfade, duration_ms: 500 };
+        let cache = ImageCache::new(100);
+        cache.insert(a, solid(8, 4, (255, 0, 0)));
+        cache.insert(b, solid(8, 4, (0, 0, 255)));
+        let r = Renderer::new();
+        for q in [Quality::Fast, Quality::High] {
+            let sample = |t| px(&r.frame(&p, &cache, t, 80, 40, q), 40, 20);
+            assert_eq!(sample(1900), (255, 0, 0));
+            assert!((105..=130).contains(&sample(2500).0));
+            assert_eq!(sample(2999), (0, 0, 0));
+            assert_eq!(sample(3000), (0, 0, 0));
+            assert_eq!(sample(3900), (0, 0, 255));
+            assert_eq!(sample(5999), (0, 0, 0));
+        }
+        p.add_overlay(a, 5000, 1000);
+        p.insert_lyric(5000, 1000, "end");
+        for q in [Quality::Fast, Quality::High] {
+            let f = r.frame(&p, &cache, 5999, 80, 40, q);
+            assert!(f.pixels().iter().all(|x| x.red() == 0 && x.green() == 0 && x.blue() == 0));
+        }
     }
 
     #[test]

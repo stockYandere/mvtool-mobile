@@ -87,6 +87,33 @@ void main() {
     expect(entranceFadeMs(s, 2, 30), 200);
   });
 
+  testWidgets('large viewer hides editing chrome and returns without losing time or selection', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final engine = EntranceEngine(fixture());
+    final c = EditorController(engine, Directory.systemTemp, engine.project);
+    c.select(Sel.scene, scene: 1, cell: 0);
+    c.seek(3100);
+    await tester.pumpWidget(MaterialApp(home: EditorPage(controller: c)));
+    await tester.tap(find.byTooltip('영상 크게 보기'));
+    await tester.pumpAndSettle();
+    expect(find.text('내보내기'), findsNothing);
+    expect(find.text('사진 교체'), findsNothing);
+    expect(tester.getSize(find.byType(RawImage).last).height, greaterThan(600));
+    await tester.pump(const Duration(seconds: 4));
+    expect(find.byType(Slider), findsNothing);
+    await tester.tapAt(const Offset(180, 320));
+    await tester.pump();
+    expect(find.byType(Slider), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('내보내기'), findsOneWidget);
+    expect(c.scene, 1);
+    expect(c.playhead.value, 3100);
+    await tester.pumpWidget(const SizedBox());
+    c.dispose();
+  });
+
   testWidgets('phone editor records custom order, selects hidden cells, corrects and undoes times', (tester) async {
     tester.view.physicalSize = const Size(360, 800);
     tester.view.devicePixelRatio = 1;

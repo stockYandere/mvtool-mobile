@@ -13,6 +13,8 @@ import '../engine.dart';
 import '../model.dart';
 import '../platform.dart';
 
+typedef TrayLanding = ({int scene, bool after});
+
 enum Sel { none, scene, range, audio, overlay, lyric }
 
 class EditorController extends ChangeNotifier {
@@ -542,7 +544,7 @@ class EditorController extends ChangeNotifier {
         }
         return selectedScene != null && isEmptyScene(selectedScene!) ? '빈 곳 · [사진 넣기]로 채우거나 [빈 곳 없애기]' : '흰 손잡이로 길이 조절 · 빈칸 끝에서 더 밀면 제거';
       case Sel.range:
-        return '전체 선택·삭제 또는 길게 누른 채 끌어 범위를 선택하세요';
+        return '옆으로 끌면 여러 장 선택 · 위로 들면 한 장 이동';
       case Sel.audio:
         return '양 끝을 끌어 자르기 · 재생선에서 [분할] 후 [구간 삭제]';
       case Sel.lyric:
@@ -552,7 +554,7 @@ class EditorController extends ChangeNotifier {
       case Sel.none:
         if (project.scenes.isEmpty && project.audio == null) return '사진이나 음악부터 넣으세요 · 가사(SRT)를 먼저 넣어도 돼요';
         if (empty > 0) return '빈 곳 $empty개 · 눌러 전주·간주 사진 넣기 · [사진]에서 SRT 번호 지정';
-        return '장면을 꾹 눌러 끌면 여러 개 선택 · 두 손가락으로 타임라인 확대';
+        return '꾹 눌러 위로 들면 이동 · 옆으로 끌면 여러 장 선택';
     }
   }
 
@@ -585,7 +587,7 @@ class EditorController extends ChangeNotifier {
   final dropTarget = ValueNotifier<(int, int)?>(null);
 
   /// The cut (insert position) on the timeline under a dragged tray photo.
-  final timelineDrop = ValueNotifier<int?>(null);
+  final timelineDrop = ValueNotifier<TrayLanding?>(null);
 
   /// Moving the subtitles by dragging them in the preview.
   bool captionEdit = false;
@@ -600,15 +602,15 @@ class EditorController extends ChangeNotifier {
   VoidCallback? fitTimeline;
 
   /// Set by the timeline: the cut under a screen position, or null when outside it.
-  int? Function(Offset global)? timelineCutAt;
+  TrayLanding? Function(Offset global)? timelineCutAt;
 
   /// Where a tray photo dropped at [global] would go as a new scene: a cut on the
   /// timeline, or the first scene when dropped on the preview of an empty project.
-  int? dropCutAt(Offset global) {
+  TrayLanding? dropCutAt(Offset global) {
     final cut = timelineCutAt?.call(global);
     if (cut != null) return cut;
     final box = previewKey.currentContext?.findRenderObject() as RenderBox?;
-    if (project.scenes.isEmpty && box != null && box.hasSize && (Offset.zero & box.size).contains(box.globalToLocal(global))) return 0;
+    if (project.scenes.isEmpty && box != null && box.hasSize && (Offset.zero & box.size).contains(box.globalToLocal(global))) return (scene: 0, after: false);
     return null;
   }
 

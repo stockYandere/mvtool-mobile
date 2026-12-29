@@ -49,6 +49,7 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       final photos = List.generate(80, (i) => 'photo$i');
       final taps = <String>[];
+      final zoomChanges = <int>[];
       final selected = ['photo42', 'photo3'];
       List<String> dragged = [];
       await tester.pumpWidget(
@@ -58,6 +59,7 @@ void main() {
             selected: selected,
             single: single,
             onTap: taps.add,
+            onZoom: zoomChanges.add,
             onStart: (i) => dragged = [photos[i]],
             onRange: (a, b) => dragged = dragSelection([], photos, a, b, false),
             thumbnail: (uri) => ColoredBox(key: ValueKey(uri), color: Colors.white),
@@ -85,6 +87,7 @@ void main() {
       await pinch(45, 72);
       expect(tester.getSize(tile(42)).width, 179);
       expect(tester.getCenter(tile(42)).dy, closeTo(385, 1));
+      expect(zoomChanges.last, 2);
       expect(taps, isEmpty);
       expect(dragged, isEmpty);
       await tester.tap(tile(42));
@@ -111,6 +114,26 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('reopening replacement grid at the saved zoom uses two columns', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PhotoGrid(
+          photos: const ['a', 'b'],
+          selected: const [],
+          single: true,
+          initialZoom: 2,
+          onTap: (_) {},
+          onStart: (_) {},
+          onRange: (_, _) {},
+          thumbnail: (uri) => ColoredBox(key: ValueKey(uri), color: Colors.white),
+        ),
+      ),
+    );
+    expect(tester.getSize(find.byKey(const ValueKey('a'))).width, 179);
+  });
 
   test('moving the shared image preserves each piece entrance', () {
     final scene = <String, dynamic>{

@@ -104,6 +104,7 @@ impl Project {
             ratio: template.default_ratio(),
             cells,
             transition: self.settings.default_transition,
+            fade_out_ms: 0,
             look: None,
         };
         scene.init_region_fill();
@@ -332,6 +333,7 @@ impl Project {
         second.id = self.alloc_id();
         second.duration_ms = self.scenes[i].duration_ms - local;
         second.transition = Transition::default();
+        self.scenes[i].fade_out_ms = 0;
         for (k, cell) in second.cells.iter_mut().enumerate() {
             if let Some(e) = &mut cell.entrance
                 && let Some(start) = &mut e.start_ms

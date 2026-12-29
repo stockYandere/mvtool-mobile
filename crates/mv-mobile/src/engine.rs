@@ -503,6 +503,39 @@ impl Engine {
                 p.photo_tray = Some(Vec::new());
                 Ok(Value::Null)
             }),
+            "drop_shot" => {
+                let (from, onto, side) = (arg(cmd, "from_id")?, arg(cmd, "onto_id")?, arg(cmd, "side")?);
+                self.edit(cmd, |p| Ok(json!(p.drop_shot(from, onto, side)?)))
+            }
+            "drop_tray" => {
+                let (target, after) = (arg(cmd, "target_id")?, arg(cmd, "after")?);
+                let ids = media_list(cmd)?;
+                self.edit(cmd, |p| Ok(json!(p.drop_tray(target, after, &ids)?)))
+            }
+            "tray_replace" => {
+                let (target, media): (u32, u32) = (arg(cmd, "target_id")?, arg(cmd, "media")?);
+                let cell: Option<usize> = opt(cmd, "cell");
+                self.edit(cmd, |p| {
+                    let i = p.scenes.iter().position(|s| s.id == target).ok_or("선택한 장면이 없어요")?;
+                    if p.media(media).is_none_or(|m| m.kind != MediaKind::Image) {
+                        return Err("사진이 없어요".into());
+                    }
+                    let shot = &mut p.scenes[i];
+                    if cell.is_none() && !shot.cells.is_empty() && shot.cells.iter().all(|c| c.full_frame && c.media == shot.cells[0].media)
+                    {
+                        for c in &mut shot.cells {
+                            c.media = Some(media);
+                        }
+                    } else {
+                        let k = cell.unwrap_or(0);
+                        if k >= shot.cell_count() {
+                            return Err("사진 칸을 다시 골라 주세요".into());
+                        }
+                        p.set_cell_media(i, k, media);
+                    }
+                    Ok(json!(i))
+                })
+            }
             "tray_insert" => {
                 // Tray photos dropped on the timeline: one-photo scenes at cut `at`, in order.
                 let at: usize = arg(cmd, "at")?;
@@ -1285,6 +1318,73 @@ mod tests {
         );
         run(&e, json!({"op":"place_lyric_photos","first":0,"last":2,"paths":["a.jpg","b.jpg","c.jpg"]}));
         e
+    }
+
+    #[test]
+    fn selected_tray_replacement_is_atomic_and_returns_the_old_picture() {
+        let e = instrumental_project();
+        run(&e, json!({"op":"tray_add","paths":["x.jpg"]}));
+        let before = e.project();
+        let new = before.photo_tray.as_ref().unwrap()[0];
+        let old = before.scenes[3].cells[0].media.unwrap();
+        run(&e, json!({"op":"tray_replace","target_id":before.scenes[3].id,"cell":null,"media":new}));
+        let p = e.project();
+        assert_eq!(p.scenes[3].cells[0].media, Some(new));
+        assert_eq!(p.photo_tray, Some(vec![old]));
+        assert_eq!(p.scenes.len(), before.scenes.len());
+        assert_eq!(p.cue_edges(), before.cue_edges());
+        run(&e, json!({"op":"undo"}));
+        assert_eq!(e.project(), before);
+    }
+
+    #[test]
+    fn single_drag_keeps_every_cut_and_skips_instrumental_gaps() {
+        for (from, to, side, expected, landed) in [
+            (4, 1, 0, ["c.jpg", "b.jpg", "a.jpg"], 1),
+            (4, 1, -1, ["c.jpg", "a.jpg", "b.jpg"], 1),
+            (4, 1, 1, ["a.jpg", "c.jpg", "b.jpg"], 3),
+            (1, 4, 1, ["b.jpg", "c.jpg", "a.jpg"], 4),
+            (1, 4, -1, ["b.jpg", "a.jpg", "c.jpg"], 3),
+            (1, 3, 0, ["b.jpg", "a.jpg", "c.jpg"], 3),
+        ] {
+            let e = instrumental_project();
+            let before = e.project();
+            let r = run(&e, json!({"op":"drop_shot","from_id":before.scenes[from].id,"onto_id":before.scenes[to].id,"side":side}));
+            assert_eq!(r["result"], landed);
+            let p = e.project();
+            let names = [1, 3, 4].map(|k| p.media(p.scenes[k].cells[0].media.unwrap()).unwrap().name.as_str());
+            assert_eq!(names, expected);
+            assert_eq!(p.scenes[2], before.scenes[2]);
+            assert_eq!(p.lyrics, before.lyrics);
+            for (k, s) in p.scenes.iter().enumerate() {
+                assert_eq!((s.id, s.duration_ms), (before.scenes[k].id, before.scenes[k].duration_ms));
+            }
+            run(&e, json!({"op":"undo"}));
+            assert_eq!(e.project(), before);
+        }
+    }
+
+    #[test]
+    fn dropping_near_a_cue_uses_the_gap_or_shares_only_the_touched_time() {
+        for (index, after, expected) in [(1, true, 2), (3, false, 2), (3, true, 4), (4, false, 4)] {
+            let e = instrumental_project();
+            run(&e, json!({"op":"tray_add","paths":["x.jpg"]}));
+            let before = e.project();
+            let new = before.photo_tray.as_ref().unwrap()[0];
+            let r = run(&e, json!({"op":"drop_tray","target_id":before.scenes[index].id,"after":after,"media":[new]}));
+            assert_eq!(r["result"], expected);
+            let p = e.project();
+            assert_eq!(p.scenes[expected].cells[0].media, Some(new));
+            assert_eq!(p.total_ms(), before.total_ms());
+            assert_eq!(p.cue_edges(), before.cue_edges());
+            if expected == 2 {
+                assert_eq!(p.scenes[2].duration_ms, 2106);
+            } else {
+                assert_eq!(p.scenes[index].duration_ms, before.scenes[index].duration_ms / 2);
+            }
+            run(&e, json!({"op":"undo"}));
+            assert_eq!(e.project(), before);
+        }
     }
 
     #[test]

@@ -39,8 +39,9 @@ class Throttle {
 }
 
 class Preview extends StatefulWidget {
-  const Preview({super.key, required this.c, required this.onFillCell, required this.onAddPhotos, required this.onAddMusic});
+  const Preview({super.key, this.clean = false, required this.c, required this.onFillCell, required this.onAddPhotos, required this.onAddMusic});
   final EditorController c;
+  final bool clean;
 
   /// Tapped "+" on an empty cell: (scene, cell).
   final void Function(int scene, int cell) onFillCell;
@@ -124,7 +125,7 @@ class _PreviewState extends State<Preview> {
   }
 
   Future<void> _render() async {
-    if (_size.isEmpty) return;
+    if (!mounted || _size.isEmpty) return;
     _rendering = true;
     while (_dirty) {
       _dirty = false;
@@ -273,6 +274,9 @@ class _PreviewState extends State<Preview> {
               _dpr = dpr;
               WidgetsBinding.instance.addPostFrameCallback((_) => _request());
             }
+            if (widget.clean) {
+              return RawImage(image: _image, fit: BoxFit.fill, filterQuality: FilterQuality.medium);
+            }
             final cellRect = _cellRect();
             return GestureDetector(
               key: c.previewKey,
@@ -287,7 +291,7 @@ class _PreviewState extends State<Preview> {
                   if (_image != null) RawImage(image: _image, fit: BoxFit.fill, filterQuality: FilterQuality.medium),
                   if (p.scenes.isEmpty) _startPanel(),
                   // A tray photo over an empty project: it becomes the first scene.
-                  ValueListenableBuilder<int?>(
+                  ValueListenableBuilder<TrayLanding?>(
                     valueListenable: c.timelineDrop,
                     builder: (context, cut, _) => cut == null || p.scenes.isNotEmpty
                         ? const SizedBox.shrink()

@@ -38,6 +38,7 @@ class _PhotoPickerState extends State<PhotoPicker> {
   List<String> items = [];
   List<String> selected = [], base = [];
   int page = 0;
+  int zoom = 0;
   bool removing = false, loading = true, importing = false, partial = false, oldest = false;
   String? error;
   int get pages => math.max(1, (items.length + size - 1) ~/ size);
@@ -66,6 +67,8 @@ class _PhotoPickerState extends State<PhotoPicker> {
         }
         final settings = await Native.settings();
         albums = await Native.albums();
+        final savedZoom = settings['photo_grid_zoom'];
+        zoom = savedZoom is int ? savedZoom.clamp(0, 2) : 0;
         oldest = settings['oldest_first'] == true;
         id =
             albums.where((a) => a.id == settings['photo_album']).firstOrNull?.id ??
@@ -208,6 +211,11 @@ class _PhotoPickerState extends State<PhotoPicker> {
                       Expanded(
                         child: PhotoGrid(
                           photos: shown,
+                          initialZoom: zoom,
+                          onZoom: (level) {
+                            zoom = level;
+                            _remember('photo_grid_zoom', level);
+                          },
                           selected: selected,
                           single: single,
                           onTap: _tap,
@@ -268,8 +276,12 @@ class PhotoGrid extends StatefulWidget {
     required this.onStart,
     required this.onRange,
     this.thumbnail,
+    this.initialZoom = 0,
+    this.onZoom,
   });
   final Widget Function(String)? thumbnail;
+  final int initialZoom;
+  final ValueChanged<int>? onZoom;
   final List<String> photos, selected;
   final bool single;
   final ValueChanged<String> onTap;
@@ -286,7 +298,7 @@ class _PhotoGridState extends State<PhotoGrid> {
   // Only compressed previews for the current page. Returning to 80 photos
   // reuses the small thumbnails without queuing 80 more Android reads.
   final _thumbs = <(String, int), Future<Uint8List?>>{};
-  int _level = 0;
+  late int _level = widget.initialZoom.clamp(0, 2);
   int _anchor = 0;
   double _span = 0;
   double _anchorY = 0;
@@ -342,6 +354,7 @@ class _PhotoGridState extends State<PhotoGrid> {
     if (level == _level) return;
     _span = distance;
     setState(() => _level = level);
+    widget.onZoom?.call(level);
     // Reflow around the original photo, not the item at the top of the page.
     final row = _anchor ~/ (baseColumns >> level);
     final offset = (row + 0.5) * baseHeight * (1 << level) - _anchorY;

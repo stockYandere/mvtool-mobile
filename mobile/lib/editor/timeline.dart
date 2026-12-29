@@ -92,9 +92,18 @@ class _TimelineState extends State<Timeline> {
     return c.project.sceneAt(t);
   }
 
+  // Resolve once, by the first deliberate motion after the long press.
+  // Sideways extends the selection. Lifting first carries only the source.
+  bool _moving = false;
+  bool _selecting = false;
+  int? _sourceId;
+  ({int index, int side})? _landing;
+  OverlayEntry? _ghost;
+  Offset _finger = Offset.zero;
+
   void _rangeStart(LongPressStartDetails d) {
     final y = d.localPosition.dy;
-    if (y < _scenesTop || y >= _scenesTop + _sceneH) return;
+    if (y < _scenesTop || y >= _scenesTop + _sceneH || c.entranceScene != null) return;
     final t = _ms(d.localPosition.dx);
     if (t < 0 || t > c.project.totalMs) return;
     final i = _sceneUnder(d.localPosition.dx);
@@ -103,19 +112,79 @@ class _TimelineState extends State<Timeline> {
     HapticFeedback.selectionClick();
     _rangeAnchor = i;
     _rangeX = d.localPosition.dx;
-    c.selectRange(i, i);
-    // Near the edges the track keeps sliding so the selection can grow past the screen.
+    _sourceId = c.project.scenes[i]['id'] as int;
     _edgeScroll = Timer.periodic(const Duration(milliseconds: 30), (_) {
-      const edge = 48.0;
+      if (!_moving && !_selecting) return;
+      const edge = 42.0;
       final dx = _rangeX < edge ? _rangeX - edge : (_rangeX > _width - edge ? _rangeX - (_width - edge) : 0.0);
-      if (dx == 0) return;
-      c.seek(c.playhead.value + (dx * 0.25 / _pxPerMs).round());
+      if (dx == 0 || _rangeX < -12 || _rangeX > _width + 12) return;
+      c.seek(c.playhead.value + (dx * .32 / _pxPerMs).round());
       _rangeExtend();
     });
   }
 
+  void _lift(int index) {
+    _moving = true;
+    c.select(Sel.scene, scene: index);
+    HapticFeedback.mediumImpact();
+    final cells = (c.project.scenes[index]['cells'] as List).cast<Json>();
+    final path = c.project.mediaById(cells.map((x) => x['media']).whereType<int>().firstOrNull)?['path'] as String?;
+    _ghost = OverlayEntry(
+      builder: (_) {
+        final label = switch (_landing?.side) {
+          -1 => '왼쪽 삽입',
+          1 => '오른쪽 삽입',
+          0 => isEmptyScene(c.project.scenes[_landing!.index]) ? '빈칸으로' : '서로 교환',
+          _ => '이동 취소',
+        };
+        return Positioned(
+          left: (_finger.dx - 39).clamp(0.0, math.max(0.0, _width - 78)),
+          top: math.max(0, _finger.dy - 98),
+          child: IgnorePointer(
+            child: Material(
+              color: panel,
+              elevation: 5,
+              borderRadius: BorderRadius.circular(6),
+              clipBehavior: Clip.antiAlias,
+              child: SizedBox(
+                width: 78,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      height: 55,
+                      width: 78,
+                      child: path == null
+                          ? const Icon(Icons.image)
+                          : Image.file(File(path), fit: BoxFit.cover, cacheWidth: 160, errorBuilder: (_, _, _) => const Icon(Icons.image)),
+                    ),
+                    Text(label, style: const TextStyle(fontSize: 11, color: Colors.white, height: 1.7)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    Overlay.of(context).insert(_ghost!);
+  }
+
   void _rangeMove(LongPressMoveUpdateDetails d) {
+    final anchor = _rangeAnchor;
+    if (anchor == null) return;
+    _finger = d.globalPosition;
     _rangeX = d.localPosition.dx;
+    if (!_moving && !_selecting) {
+      final delta = d.offsetFromOrigin;
+      if (delta.dy <= -14 && delta.dy.abs() >= delta.dx.abs() && !isEmptyScene(c.project.scenes[anchor])) {
+        _lift(anchor);
+      } else if (delta.dx.abs() >= 12) {
+        _selecting = true;
+      } else {
+        return;
+      }
+    }
     _rangeExtend();
   }
 
@@ -123,13 +192,55 @@ class _TimelineState extends State<Timeline> {
     final anchor = _rangeAnchor;
     final i = _sceneUnder(_rangeX);
     if (anchor == null || i == null) return;
-    if (c.range != (math.min(anchor, i), math.max(anchor, i))) c.selectRange(anchor, i);
+    if (_moving) {
+      final start = _x(c.project.sceneStart(i));
+      final end = _x(c.project.sceneStart(i + 1));
+      final edge = math.min(24.0, (end - start) * .26);
+      final side = isEmptyScene(c.project.scenes[i])
+          ? 0
+          : _rangeX < start + edge
+          ? -1
+          : _rangeX > end - edge
+          ? 1
+          : 0;
+      final localY = (context.findRenderObject() as RenderBox).globalToLocal(_finger).dy;
+      final cancel = _rangeX < -12 || _rangeX > _width + 12 || localY > _scenesTop + _sceneH + 32 || localY < -160 || i == anchor;
+      final next = cancel ? null : (index: i, side: side);
+      if (_landing != next) {
+        HapticFeedback.selectionClick();
+        setState(() => _landing = next);
+      }
+      _ghost?.markNeedsBuild();
+    } else if (c.range != (math.min(anchor, i), math.max(anchor, i))) {
+      c.selectRange(anchor, i);
+    }
+  }
+
+  Future<void> _dropShot() async {
+    final anchor = _rangeAnchor;
+    final to = _landing;
+    final id = _sourceId;
+    if (anchor != null && !_moving && !_selecting) c.selectRange(anchor, anchor);
+    _rangeDone();
+    if (anchor == null || id == null || to == null) return;
+    final index = await c.tryRun('drop_shot', {'from_id': id, 'onto_id': c.project.scenes[to.index]['id'], 'side': to.side}, (message) {
+      if (mounted) toast(context, message);
+    });
+    if (mounted && index is int) {
+      c.select(Sel.scene, scene: index);
+      c.seek(c.project.sceneStart(index));
+    }
   }
 
   void _rangeDone() {
     _edgeScroll?.cancel();
     _edgeScroll = null;
+    _ghost?.remove();
+    _ghost = null;
     _rangeAnchor = null;
+    _sourceId = null;
+    _moving = _selecting = false;
+    if (_landing != null) setState(() => _landing = null);
   }
 
   @override
@@ -142,6 +253,7 @@ class _TimelineState extends State<Timeline> {
   @override
   void dispose() {
     _edgeScroll?.cancel();
+    _ghost?.remove();
     if (c.timelineCutAt == _cutAt) c.timelineCutAt = null;
     if (c.fitTimeline == _fit) c.fitTimeline = null;
     super.dispose();
@@ -156,20 +268,17 @@ class _TimelineState extends State<Timeline> {
   }
 
   /// The cut nearest a screen position over the timeline (where a dropped photo goes).
-  int? _cutAt(Offset global) {
+  TrayLanding? _cutAt(Offset global) {
     final box = context.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize) return null;
     final local = box.globalToLocal(global);
     if (!(Offset.zero & box.size).contains(local)) return null;
     final p = c.project;
-    if (p.scenes.isEmpty) return 0;
+    if (p.scenes.isEmpty) return (scene: 0, after: false);
     final t = _ms(local.dx);
-    if (t <= 0) return 0;
-    if (t >= p.totalMs) return p.scenes.length;
-    final i = p.sceneAt(t)!;
-    if (p.lyrics.isNotEmpty && isEmptyScene(p.scenes[i])) return i;
+    final i = p.sceneAt(t.clamp(0, p.totalMs))!;
     final mid = p.sceneStart(i) + (p.scenes[i]['duration_ms'] as int) / 2;
-    return t < mid ? i : i + 1;
+    return (scene: i, after: t >= mid);
   }
 
   EditorController get c => widget.c;
@@ -467,7 +576,7 @@ class _TimelineState extends State<Timeline> {
           onTapUp: (d) => _tap(d.localPosition),
           onLongPressStart: _rangeStart,
           onLongPressMoveUpdate: _rangeMove,
-          onLongPressEnd: (_) => _rangeDone(),
+          onLongPressEnd: (_) => _dropShot(),
           onLongPressCancel: _rangeDone,
           onScaleStart: _start,
           onScaleUpdate: _update,
@@ -620,6 +729,11 @@ class _TimelinePainter extends CustomPainter {
           k++;
         }
       }
+      final fade = (scene['fade_out_ms'] as int? ?? 0).clamp(0, d);
+      if (fade > 0 && r.width > 4) {
+        final area = Rect.fromLTRB(r.right - fade * pxPerMs, r.top, r.right, r.bottom);
+        canvas.drawRect(area, Paint()..shader = const LinearGradient(colors: [Colors.transparent, Colors.black87]).createShader(area));
+      }
       if (r.width > 46) {
         canvas.drawRect(Rect.fromLTWH(r.left, r.bottom - 16, r.width, 16), Paint()..color = Colors.black54);
         final tmpl = scene['template'] as String;
@@ -650,7 +764,9 @@ class _TimelinePainter extends CustomPainter {
       }
       if (c.sel == Sel.scene && c.scene == i) {
         final edges = p.cueEdges;
-        _handles(canvas, r,
+        _handles(
+          canvas,
+          r,
           left: i > 0 && !edges.starts.contains(start - d) && !(empty && edges.ends.contains(start - d)),
           right: !edges.ends.contains(start) && !(empty && edges.starts.contains(start)),
         );
@@ -658,7 +774,24 @@ class _TimelinePainter extends CustomPainter {
     }
 
     // Where a dragged tray photo would be inserted.
-    final cut = c.timelineDrop.value;
+    final tray = c.timelineDrop.value;
+    final landing = s._landing;
+    final cut = tray != null
+        ? tray.scene + (tray.after ? 1 : 0)
+        : landing == null || landing.side == 0
+        ? null
+        : landing.index + (landing.side > 0 ? 1 : 0);
+    if (landing != null && landing.side == 0) {
+      final rect = Rect.fromLTRB(s._x(p.sceneStart(landing.index)), sceneTop, s._x(p.sceneStart(landing.index + 1)), sceneTop + _sceneH);
+      canvas.drawRect(rect, Paint()..color = const Color(0x667C5CFF));
+      canvas.drawRect(
+        rect,
+        Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3,
+      );
+    }
     if (cut != null) {
       final x = s._x(p.sceneStart(cut));
       final mark = Paint()..color = accent;

@@ -34,6 +34,7 @@ impl Project {
                 s.cells = Vec::new();
                 s.transition = Transition::default();
                 s.look = None;
+                s.fade_out_ms = 0;
             }
         }
     }

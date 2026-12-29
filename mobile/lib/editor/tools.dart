@@ -553,9 +553,66 @@ class Tools {
   Future<void> motion() async {
     final s = c.selectedScene;
     if (s == null) return;
-    final current = _cells(s).first['motion'] as String;
-    final m = await pickChoice(context, c.cell == null ? '움직임 (모든 칸)' : '움직임 (선택한 칸)', motions, current);
-    if (m != null) await _editScene((s) => _cells(s).forEach((cell) => cell['motion'] = m));
+    final cells = _cells(s);
+    if (cells.isEmpty) return;
+    if (c.playing) c.pause();
+    final target = c.scene!;
+    final single = sceneRegions(s).length == 1;
+    final cell = c.cell;
+    final label = single
+        ? '이 사진'
+        : cell == null
+        ? '이 장면의 모든 칸'
+        : '선택한 ${cell + 1}번 칸';
+    var kind = (cells.first['motion'] as String?) ?? 'None';
+    final projectAmount = (c.project.settings['motion_amount'] as num?)?.toDouble() ?? .08;
+    var amount = (cells.first['motion_amount'] as num?)?.toDouble();
+    final result = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheet) => StatefulBuilder(
+        builder: (_, set) => SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _SheetTitle('움직임 · $label'),
+                if (!single && cell == null) const Text('한 칸만 바꾸려면 미리보기에서 사진을 먼저 눌러 주세요.', style: TextStyle(fontSize: 12)),
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    for (final m in motions.entries)
+                      ChoiceChip(label: Text(m.value), showCheckmark: false, selected: kind == m.key, onSelected: (_) => set(() => kind = m.key)),
+                  ],
+                ),
+                if (kind != 'None' && kind != 'Custom')
+                  Row(
+                    children: [
+                      Text('세기 ${((amount ?? projectAmount) * 100).round()}%'),
+                      Expanded(
+                        child: Slider(value: (amount ?? projectAmount).clamp(0.0, .5), max: .5, divisions: 50, onChanged: (v) => set(() => amount = v)),
+                      ),
+                      TextButton(onPressed: amount == null ? null : () => set(() => amount = null), child: const Text('기본값')),
+                    ],
+                  ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: FilledButton(onPressed: () => Navigator.pop(sheet, true), child: Text('$label에 적용')),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (result != true || c.scene != target || c.cell != cell || c.selectedScene?['id'] != s['id']) return;
+    await _editScene((scene) {
+      for (final item in _cells(scene)) {
+        item['motion'] = kind;
+        item['motion_amount'] = amount;
+      }
+    });
   }
 
   Future<void> fitToggle() => _editScene((s) {
@@ -577,6 +634,69 @@ class Tools {
       cell['pan_y'] = 0.0;
     }
   });
+
+  Future<void> fadeOut() async {
+    final shot = c.selectedScene;
+    if (shot == null) return;
+    if (c.playing) c.pause();
+    final length = shot['duration_ms'] as int;
+    if (length < 1) return;
+    var ms = ((shot['fade_out_ms'] as int?) ?? 0).clamp(0, length);
+    final result = await showModalBottomSheet<int>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheet) => StatefulBuilder(
+        builder: (_, set) => SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const _SheetTitle('페이드아웃 · 이 장면 끝'),
+                const Text('자막과 레이어까지 검게 사라져요. 음악은 그대로예요.', style: TextStyle(fontSize: 12)),
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    for (final n in {0, 300, 500, 1000, 2000, length}.where((n) => n <= length))
+                      ChoiceChip(
+                        showCheckmark: false,
+                        selected: ms == n,
+                        onSelected: (_) => set(() => ms = n),
+                        label: Text(
+                          n == 0
+                              ? '없음'
+                              : n == length
+                              ? '장면 전체'
+                              : formatSeconds(n),
+                        ),
+                      ),
+                  ],
+                ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Slider(
+                        value: ms.toDouble(),
+                        max: length.toDouble(),
+                        onChanged: (v) => set(() => ms = v == length ? length : ((v / 50).round() * 50).clamp(0, length)),
+                      ),
+                    ),
+                    Text('${(ms / 1000).toStringAsFixed(2)}초'),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: FilledButton(onPressed: () => Navigator.pop(sheet, ms), child: const Text('이 장면에 적용')),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (result == null || c.selectedScene?['id'] != shot['id']) return;
+    await _editScene((s) => s['fade_out_ms'] = result);
+  }
 
   Future<void> sceneTransition() async {
     final i = _scene;
@@ -668,9 +788,11 @@ class Tools {
 
   /// Still pictures and hard cuts for the selected scenes.
   Future<void> rangeClean() => _editRange((s) {
+    s['fade_out_ms'] = 0;
     s['transition'] = {'kind': 'None', 'duration_ms': 400};
     for (final cell in (s['cells'] as List).cast<Json>()) {
       cell['motion'] = 'None';
+      cell['motion_amount'] = null;
     }
   });
 
@@ -906,6 +1028,7 @@ class Tools {
           ToolItem(ToolCode.reset, resetFraming),
           ToolItem(ToolCode.look, sceneLook),
           ToolItem(ToolCode.transition, sceneTransition, enabled: (c.scene ?? 0) > 0),
+          ToolItem(ToolCode.fadeOut, fadeOut),
           ToolItem(ToolCode.duplicate, duplicate, enabled: !edges.ends.any((t) => t > end)),
           ToolItem(ToolCode.earlier, () => move(-1), enabled: (c.scene ?? 0) > 0),
           ToolItem(ToolCode.later, () => move(1), enabled: (c.scene ?? 0) < c.project.scenes.length - 1),
@@ -1626,7 +1749,7 @@ class _FrameSheetState extends State<_FrameSheet> {
                 _apply(history: false);
               },
             ),
-            const Text('움직임 세기', style: TextStyle(color: Colors.white70)),
+            const Text('기본 움직임 세기 · 개별 설정 우선', style: TextStyle(color: Colors.white70)),
             Slider(
               value: (s['motion_amount'] as num).toDouble().clamp(0, 0.3),
               max: 0.3,
