@@ -104,7 +104,9 @@ impl Project {
             ratio: template.default_ratio(),
             cells,
             transition: self.settings.default_transition,
+            fade_in_ms: 0,
             fade_out_ms: 0,
+            fade_out_photo_only: true,
             look: None,
         };
         scene.init_region_fill();
@@ -161,6 +163,10 @@ impl Project {
             }
             // The first new scene comes in the way the old first one did.
             self.scenes[range.start].transition = old[0].transition;
+            self.scenes[range.start].fade_in_ms = old[0].fade_in_ms;
+            let last = old.last().unwrap();
+            self.scenes[range.end - 1].fade_out_ms = last.fade_out_ms;
+            self.scenes[range.end - 1].fade_out_photo_only = last.fade_out_photo_only;
         }
         range
     }
@@ -333,6 +339,7 @@ impl Project {
         second.id = self.alloc_id();
         second.duration_ms = self.scenes[i].duration_ms - local;
         second.transition = Transition::default();
+        second.fade_in_ms = 0;
         self.scenes[i].fade_out_ms = 0;
         for (k, cell) in second.cells.iter_mut().enumerate() {
             if let Some(e) = &mut cell.entrance
@@ -584,6 +591,20 @@ mod tests {
         assert!(p.sync_to_beats(4));
         let d: Vec<u64> = p.scenes.iter().map(|s| s.duration_ms).collect();
         assert_eq!(d, vec![2250, 2000, 2000]);
+    }
+
+    #[test]
+    fn split_keeps_photo_fades_at_the_outer_edges_only() {
+        let (mut p, ids) = project_with_images(1);
+        p.insert_images(0, &ids, Template::Single);
+        p.scenes[0].fade_in_ms = 250;
+        p.scenes[0].fade_out_ms = 700;
+        assert_eq!(p.split_at(1000), Some(1));
+        assert_eq!((p.scenes[0].fade_in_ms, p.scenes[0].fade_out_ms), (250, 0));
+        assert_eq!((p.scenes[1].fade_in_ms, p.scenes[1].fade_out_ms), (0, 700));
+        assert!(p.scenes[1].fade_out_photo_only);
+        p.clear_scenes(&[0, 1]);
+        assert!(p.scenes.iter().all(|s| s.fade_in_ms == 0 && s.fade_out_ms == 0));
     }
 
     #[test]

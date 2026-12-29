@@ -97,7 +97,9 @@ impl Project {
             shot.id = slot.id;
             shot.duration_ms = slot.duration_ms;
             shot.transition = slot.transition;
+            shot.fade_in_ms = slot.fade_in_ms;
             shot.fade_out_ms = slot.fade_out_ms;
+            shot.fade_out_photo_only = slot.fade_out_photo_only;
             self.scenes[i] = shot;
         }
         Ok(dest)
@@ -141,9 +143,12 @@ impl Project {
         if after {
             let last = added.end - 1;
             self.scenes[last].fade_out_ms = self.scenes[i].fade_out_ms;
+            self.scenes[last].fade_out_photo_only = self.scenes[i].fade_out_photo_only;
             self.scenes[i].fade_out_ms = 0;
         } else {
             let old = added.end;
+            self.scenes[i].fade_in_ms = self.scenes[old].fade_in_ms;
+            self.scenes[old].fade_in_ms = 0;
             self.scenes[i].transition = self.scenes[old].transition;
             self.scenes[old].transition = Default::default();
         }

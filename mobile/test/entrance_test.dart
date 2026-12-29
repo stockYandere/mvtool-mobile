@@ -129,8 +129,14 @@ void main() {
         home: EditorPage(controller: c),
       ),
     );
-    await tester.tap(find.text('등장'));
-    await tester.pump();
+    expect(find.text('등장'), findsNothing);
+    await tester.tap(find.text('전환'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('페이드인'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('적용 후 등장 순서·시간 설정'));
+    await tester.pumpAndSettle();
+    expect(c.selectedScene!['fade_in_ms'], 500);
     expect(c.entranceScene, 1);
     expect(c.playhead.value, 2000);
     final preview = tester.getRect(find.byKey(c.previewKey));

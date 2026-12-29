@@ -110,7 +110,9 @@ mod tests {
             ratio: 0.5,
             cells: vec![],
             transition: Transition::default(),
+            fade_in_ms: 0,
             fade_out_ms: 0,
+            fade_out_photo_only: true,
             look: None,
         }
     }

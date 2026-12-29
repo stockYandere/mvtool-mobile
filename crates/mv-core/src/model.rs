@@ -377,7 +377,12 @@ pub struct Scene {
     #[serde(default)]
     pub transition: Transition,
     #[serde(default)]
+    pub fade_in_ms: u64,
+    #[serde(default)]
     pub fade_out_ms: u64,
+    /// Absent in 0.1.32, where the fade covered lyrics and overlays too.
+    #[serde(default)]
+    pub fade_out_photo_only: bool,
     /// Colour look for this scene only; `None` uses the project look.
     #[serde(default)]
     pub look: Option<Look>,

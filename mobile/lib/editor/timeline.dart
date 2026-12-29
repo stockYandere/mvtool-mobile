@@ -729,6 +729,11 @@ class _TimelinePainter extends CustomPainter {
           k++;
         }
       }
+      final fadeIn = (scene['fade_in_ms'] as int? ?? 0).clamp(0, d);
+      if (fadeIn > 0 && r.width > 4) {
+        final area = Rect.fromLTRB(r.left, r.top, r.left + fadeIn * pxPerMs, r.bottom);
+        canvas.drawRect(area, Paint()..shader = const LinearGradient(colors: [Colors.black87, Colors.transparent]).createShader(area));
+      }
       final fade = (scene['fade_out_ms'] as int? ?? 0).clamp(0, d);
       if (fade > 0 && r.width > 4) {
         final area = Rect.fromLTRB(r.right - fade * pxPerMs, r.top, r.right, r.bottom);

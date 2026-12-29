@@ -199,6 +199,18 @@ fn region_path(region: &[mv_core::Point], w: f32, h: f32, dx: f32, dy: f32) -> O
     path.finish()
 }
 
+/// Reach the end of the fade even when the last frame precedes the cut.
+fn fade_out_progress(scene: &Scene, local: u64, fps: u32) -> f32 {
+    let fade = scene.fade_out_ms.min(scene.duration_ms);
+    let remaining = scene.duration_ms.saturating_sub(local);
+    if fade == 0 || remaining > fade {
+        return 0.0;
+    }
+    let frame = 1000_u64.div_ceil(fps.max(1) as u64);
+    let span = fade.saturating_sub(frame).max(1);
+    ease(((fade - remaining) as f32 / span as f32).min(1.0))
+}
+
 impl Renderer {
     pub fn new() -> Self {
         Self::default()
@@ -276,15 +288,8 @@ impl Renderer {
             } else {
                 self.draw_scene(project, images, scene, i, local, target, 1.0, 0.0, 0.0, quality);
             }
-            let fade = scene.fade_out_ms.min(scene.duration_ms);
-            let remaining = scene.duration_ms.saturating_sub(local);
-            if fade > 0 && remaining <= fade {
-                // Cover even the last exported frame, which may be sampled
-                // almost a full frame before the end of the shot.
-                let frame = 1000_u64.div_ceil(project.settings.fps.max(1) as u64);
-                let span = fade.saturating_sub(frame).max(1);
-                let progress = ((fade - remaining) as f32 / span as f32).min(1.0);
-                final_fade = (255.0 * ease(progress)).round() as u8;
+            if !scene.fade_out_photo_only {
+                final_fade = (255.0 * fade_out_progress(scene, local, project.settings.fps)).round() as u8;
             }
         }
 
@@ -378,6 +383,13 @@ impl Renderer {
         dy: f32,
         quality: Quality,
     ) {
+        // Fade the photo layer before stickers, text and lyrics are painted.
+        let incoming = scene.fade_in_ms.min(scene.duration_ms);
+        let mut opacity = if local_ms < incoming { ease(local_ms as f32 / incoming as f32) } else { 1.0 };
+        if scene.fade_out_photo_only && scene.fade_out_ms > 0 {
+            opacity = opacity.min(1.0 - fade_out_progress(scene, local_ms, project.settings.fps));
+        }
+        let alpha = alpha * opacity;
         if alpha <= 0.0 {
             return;
         }
@@ -590,6 +602,10 @@ mod tests {
         p.insert_images(0, &[a, b], Template::Single);
         p.scenes[0].fade_out_ms = 1000;
         p.scenes[1].fade_out_ms = 500;
+        // Old projects faded the final composition, including the lyrics.
+        for scene in &mut p.scenes {
+            scene.fade_out_photo_only = false;
+        }
         p.scenes[1].transition = mv_core::Transition { kind: TransitionKind::Crossfade, duration_ms: 500 };
         let cache = ImageCache::new(100);
         cache.insert(a, solid(8, 4, (255, 0, 0)));
@@ -609,6 +625,38 @@ mod tests {
         for q in [Quality::Fast, Quality::High] {
             let f = r.frame(&p, &cache, 5999, 80, 40, q);
             assert!(f.pixels().iter().all(|x| x.red() == 0 && x.green() == 0 && x.blue() == 0));
+        }
+    }
+
+    #[test]
+    fn internal_fades_keep_lyrics_and_overlays_visible_in_preview_and_export() {
+        let mut p = Project::new(320, 180);
+        let a = p.add_media("photo", "a", MediaKind::Image, None);
+        let b = p.add_media("sticker", "b", MediaKind::Image, None);
+        p.insert_images(0, &[a], Template::Single);
+        p.scenes[0].fade_in_ms = 500;
+        p.scenes[0].fade_out_ms = 1000;
+        p.add_overlay(b, 0, 3000);
+        p.insert_lyric(0, 3000, "visible");
+        let cache = ImageCache::new(1000);
+        cache.insert(a, solid(16, 9, (255, 0, 0)));
+        cache.insert(b, solid(4, 4, (0, 0, 255)));
+        let mut reference = p.clone();
+        reference.scenes[0].cells.clear();
+        let r = Renderer::new();
+        for q in [Quality::Fast, Quality::High] {
+            let frame = |proj: &Project, t| r.frame(proj, &cache, t, 320, 180, q);
+            for t in [0, 2999] {
+                let f = frame(&p, t);
+                assert_eq!(f.data(), frame(&reference, t).data());
+                assert!(f.pixels().iter().any(|x| x.blue() == 255));
+                assert!(f.pixels().iter().any(|x| x.green() > 0));
+            }
+            let sample = |t| px(&frame(&p, t), 15, 15).0;
+            assert!((120..=135).contains(&sample(250)));
+            assert_eq!(sample(500), 255);
+            assert_eq!(sample(2000), 255);
+            assert!((105..=130).contains(&sample(2500)));
         }
     }
 

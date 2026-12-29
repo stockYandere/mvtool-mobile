@@ -161,7 +161,7 @@ void main() {
     project.scenes[1]['cells'] = <Json>[];
     final c = EditorController(_Recorder(), Directory.systemTemp, project);
     addTearDown(c.dispose);
-    const kept = [ToolCode.fill, ToolCode.split, ToolCode.layout, ToolCode.entrance, ToolCode.replace, ToolCode.gapDelete];
+    const kept = [ToolCode.fill, ToolCode.split, ToolCode.layout, ToolCode.transition, ToolCode.replace, ToolCode.gapDelete];
     c.toolLayouts = {
       'gap': ToolLayout(kept, ToolGroup.gap.defaults.where((code) => !kept.contains(code)).toList()).toJson(),
     };
@@ -196,7 +196,7 @@ void main() {
     addTearDown(c.dispose);
     const kept = [
       ToolCode.replace, ToolCode.delete, ToolCode.split, ToolCode.layout,
-      ToolCode.entrance, ToolCode.motion, ToolCode.rotate, ToolCode.transition,
+      ToolCode.fit, ToolCode.motion, ToolCode.rotate, ToolCode.transition,
     ];
     c.toolLayouts = {
       'photo': ToolLayout(kept, ToolGroup.photo.defaults.where((code) => !kept.contains(code)).toList()).toJson(),
@@ -212,13 +212,13 @@ void main() {
       expect(find.text(code.label).hitTestable(), findsOneWidget);
     }
     final first = tester.getCenter(find.text('사진 교체'));
-    final second = tester.getCenter(find.text('등장'));
+    final second = tester.getCenter(find.text('채우기/맞춤'));
     expect(second.dy, greaterThan(first.dy));
     expect(tester.getCenter(find.text('배치')).dy, closeTo(first.dy, 1));
     expect(tester.getCenter(find.text('전환')).dy, closeTo(second.dy, 1));
     c.select(Sel.scene, scene: 0);
     await tester.pump();
-    expect(find.text('전환'), findsNothing);
+    expect(find.text('전환').hitTestable(), findsOneWidget);
     expect(find.text('회전').hitTestable(), findsOneWidget);
   });
 
@@ -241,7 +241,7 @@ void main() {
     await tester.tap(find.text('더보기'));
     await tester.pumpAndSettle();
     expect(find.text('회전').hitTestable(), findsOneWidget);
-    expect(find.text('전환'), findsNothing);
+    expect(find.descendant(of: find.byType(GridView), matching: find.text('전환')), findsNothing);
     expect(find.text('필터'), findsNothing);
     expect(find.text('앞으로'), findsNothing);
     await tester.tap(find.text('복제'));
@@ -305,7 +305,7 @@ void main() {
     expect(tools.items().any((it) => it.label == '전환'), isFalse);
     expect(tool('전체 전환').enabled, isTrue);
     c.select(Sel.scene, scene: 0);
-    expect(tool('전환').enabled, isFalse);
+    expect(tool('전환').enabled, isTrue);
     c.select(Sel.scene, scene: 2);
     tool('전환').onTap();
     await tester.pumpAndSettle();
@@ -333,6 +333,77 @@ void main() {
     await tester.tap(find.text('전체 적용'));
     await tester.pumpAndSettle();
     expect(engine.calls.map((e) => e.$1), ['set_scene', 'set_scenes', 'set_all_transitions']);
+  });
+
+  test('saved layouts merge visible entrance and fade actions without duplicates', () {
+    final layout = ToolLayout.read(ToolGroup.photo, {
+      'photo': {
+        'visible': ['delete', 'entrance', 'motion', 'fadeOut'],
+        'stored': ['transition', 'look'],
+      },
+    });
+    expect(layout.visible.take(3), [ToolCode.delete, ToolCode.transition, ToolCode.motion]);
+    expect(layout.visible.where((code) => code == ToolCode.transition), hasLength(1));
+    expect(layout.stored, [ToolCode.look]);
+    final hidden = ToolLayout.read(ToolGroup.photo, {
+      'photo': {
+        'stored': ['entrance', 'transition', 'fadeOut'],
+      },
+    });
+    expect(hidden.stored, [ToolCode.transition]);
+    expect(hidden.visible, isNot(contains(ToolCode.transition)));
+  });
+
+  testWidgets('first photo exposes both fades, supports cancellation and saves one edit', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 740));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final engine = _Recorder();
+    final c = EditorController(engine, Directory.systemTemp, _fixture());
+    addTearDown(c.dispose);
+    c.select(Sel.scene, scene: 0);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(builder: (context) => ToolBar(tools: Tools(c, () => context))))));
+    Future<void> tap(String name) async {
+      await tester.tap(find.text(name));
+      await tester.pumpAndSettle();
+    }
+
+    await tap('전환');
+    expect(find.text('디졸브'), findsNothing);
+    expect(find.text('사진 내부 전환'), findsOneWidget);
+    await tap('페이드인');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(engine.calls, isEmpty);
+    await tap('전환');
+    await tap('페이드인');
+    await tester.tap(find.byTooltip('페이드아웃 길이'));
+    await tester.pumpAndSettle();
+    await tap('1.0초');
+    await tap('이곳만 적용');
+    final args = engine.calls.single.$2;
+    expect(args['index'], 0);
+    final shot = args['scene'];
+    expect(shot['fade_in_ms'], 500);
+    expect(shot['fade_out_ms'], 1000);
+    expect(shot['fade_out_photo_only'], isTrue);
+    expect(shot['transition'], c.project.scenes[0]['transition']);
+  });
+
+  testWidgets('editing only the connection preserves a saved full-screen fade', (tester) async {
+    final engine = _Recorder();
+    final c = EditorController(engine, Directory.systemTemp, _fixture());
+    addTearDown(c.dispose);
+    c.project.scenes[1]['fade_out_ms'] = 400;
+    c.select(Sel.scene, scene: 1);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(builder: (context) => ToolBar(tools: Tools(c, () => context))))));
+    for (final label in ['전환', '디졸브', '이곳만 적용']) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+    final shot = engine.calls.single.$2['scene'];
+    expect(shot['fade_out_ms'], 400);
+    expect(shot['fade_out_photo_only'], isNot(true));
+    expect(shot['transition']['kind'], 'Crossfade');
   });
 
   testWidgets('tray tap uses selected photo even away from playhead', (tester) async {
@@ -426,14 +497,14 @@ void main() {
     final cell = engine.calls.last.$2['scene']['cells'][0];
     expect(cell['motion'], 'ZoomIn');
     expect(cell['motion_amount'], closeTo(.25, .02));
-    await tester.tap(find.text('더보기'));
+    expect(find.text('페이드아웃'), findsNothing);
+    await tester.tap(find.text('전환'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('페이드아웃'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('0.5초'));
+    await tester.tap(find.text('이곳만 적용'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('이 장면에 적용'));
-    await tester.pumpAndSettle();
+    expect(engine.calls.last.$2['scene']['fade_out_photo_only'], isTrue);
     expect(engine.calls.last.$2['scene']['fade_out_ms'], 500);
     expect(engine.calls.last.$2['index'], 3);
   });

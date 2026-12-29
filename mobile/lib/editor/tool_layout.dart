@@ -11,14 +11,12 @@ enum ToolCode {
   duration(Icons.timer_outlined, '길이'),
   repairCue(Icons.sync, 'SRT 복구'),
   layout(Icons.dashboard_outlined, '배치'),
-  entrance(Icons.slow_motion_video, '등장'),
   motion(Icons.open_with, '움직임'),
   fit(Icons.crop, '채우기/맞춤'),
   rotate(Icons.rotate_90_degrees_cw_outlined, '회전'),
   reset(Icons.center_focus_strong_outlined, '위치 초기화'),
   look(Icons.auto_awesome_outlined, '필터'),
   transition(Icons.compare_arrows, '전환'),
-  fadeOut(Icons.gradient, '페이드아웃'),
   duplicate(Icons.copy_outlined, '복제'),
   earlier(Icons.arrow_back, '앞으로'),
   later(Icons.arrow_forward, '뒤로'),
@@ -72,26 +70,19 @@ enum ToolGroup {
     ToolCode.split,
     ToolCode.duration,
     ToolCode.layout,
-    ToolCode.entrance,
+    ToolCode.transition,
     ToolCode.motion,
     ToolCode.fit,
     ToolCode.rotate,
     ToolCode.reset,
     ToolCode.look,
-    ToolCode.transition,
-    ToolCode.fadeOut,
     ToolCode.duplicate,
     ToolCode.earlier,
     ToolCode.later,
     ToolCode.pullOut,
     ToolCode.repairCue,
   ]),
-  gap('빈칸', [
-    ToolCode.fill,
-    ToolCode.split,
-    ToolCode.layout,
-    ToolCode.gapDelete,
-  ]),
+  gap('빈칸', [ToolCode.fill, ToolCode.split, ToolCode.layout, ToolCode.gapDelete]),
   range('다중 선택', [
     ToolCode.all,
     ToolCode.delete,
@@ -105,25 +96,8 @@ enum ToolGroup {
     ToolCode.clearEffects,
     ToolCode.pullOut,
   ]),
-  music('음악', [
-    ToolCode.split,
-    ToolCode.removePart,
-    ToolCode.volume,
-    ToolCode.fades,
-    ToolCode.start,
-    ToolCode.beat,
-    ToolCode.musicReplace,
-    ToolCode.remove,
-  ]),
-  lyrics('자막', [
-    ToolCode.edit,
-    ToolCode.sync,
-    ToolCode.lyricsStart,
-    ToolCode.lyricsEnd,
-    ToolCode.style,
-    ToolCode.lyrics,
-    ToolCode.delete,
-  ]),
+  music('음악', [ToolCode.split, ToolCode.removePart, ToolCode.volume, ToolCode.fades, ToolCode.start, ToolCode.beat, ToolCode.musicReplace, ToolCode.remove]),
+  lyrics('자막', [ToolCode.edit, ToolCode.sync, ToolCode.lyricsStart, ToolCode.lyricsEnd, ToolCode.style, ToolCode.lyrics, ToolCode.delete]),
   text('글자', [
     ToolCode.edit,
     ToolCode.color,
@@ -135,15 +109,7 @@ enum ToolGroup {
     ToolCode.front,
     ToolCode.delete,
   ]),
-  sticker('스티커', [
-    ToolCode.animation,
-    ToolCode.bounce,
-    ToolCode.flip,
-    ToolCode.textStart,
-    ToolCode.end,
-    ToolCode.front,
-    ToolCode.delete,
-  ]),
+  sticker('스티커', [ToolCode.animation, ToolCode.bounce, ToolCode.flip, ToolCode.textStart, ToolCode.end, ToolCode.front, ToolCode.delete]),
   main('기본', [
     ToolCode.photos,
     ToolCode.music,
@@ -175,14 +141,18 @@ class ToolLayout {
   factory ToolLayout.read(ToolGroup group, Json settings) {
     final raw = settings[group.name];
     final remaining = {for (final code in group.defaults) code.name: code};
+    // Merge the three former buttons at their first visible position.
+    // If they were all hidden, the merged tool stays hidden.
+    Object? migrate(Object? id) {
+      if (group == ToolGroup.photo && (id == 'entrance' || id == 'fadeOut')) return 'transition';
+      if (group == ToolGroup.gap && id == 'replace') return 'fill';
+      return id;
+    }
+
     List<ToolCode> take(String key) {
       final ids = raw is Map ? raw[key] : null;
       if (ids is! List) return [];
-      // Old gap layouts may have kept only the single-photo replacement.
-      return [
-        for (final id in ids)
-          ?remaining.remove(group == ToolGroup.gap && id == 'replace' ? 'fill' : id),
-      ];
+      return [for (final id in ids) ?remaining.remove(migrate(id))];
     }
 
     final visible = take('visible');

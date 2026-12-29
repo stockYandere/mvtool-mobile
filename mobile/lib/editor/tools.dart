@@ -15,6 +15,7 @@ import '../pickers/gallery_page.dart';
 import '../pickers/music_page.dart';
 import 'lyrics_page.dart';
 import 'tool_layout.dart';
+import 'transition_sheet.dart';
 
 class ToolItem {
   const ToolItem(this.code, this.onTap, {this.enabled = true, this.customLabel});
@@ -635,84 +636,23 @@ class Tools {
     }
   });
 
-  Future<void> fadeOut() async {
-    final shot = c.selectedScene;
-    if (shot == null) return;
-    if (c.playing) c.pause();
-    final length = shot['duration_ms'] as int;
-    if (length < 1) return;
-    var ms = ((shot['fade_out_ms'] as int?) ?? 0).clamp(0, length);
-    final result = await showModalBottomSheet<int>(
-      context: context,
-      isScrollControlled: true,
-      builder: (sheet) => StatefulBuilder(
-        builder: (_, set) => SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const _SheetTitle('페이드아웃 · 이 장면 끝'),
-                const Text('자막과 레이어까지 검게 사라져요. 음악은 그대로예요.', style: TextStyle(fontSize: 12)),
-                Wrap(
-                  spacing: 6,
-                  children: [
-                    for (final n in {0, 300, 500, 1000, 2000, length}.where((n) => n <= length))
-                      ChoiceChip(
-                        showCheckmark: false,
-                        selected: ms == n,
-                        onSelected: (_) => set(() => ms = n),
-                        label: Text(
-                          n == 0
-                              ? '없음'
-                              : n == length
-                              ? '장면 전체'
-                              : formatSeconds(n),
-                        ),
-                      ),
-                  ],
-                ),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Slider(
-                        value: ms.toDouble(),
-                        max: length.toDouble(),
-                        onChanged: (v) => set(() => ms = v == length ? length : ((v / 50).round() * 50).clamp(0, length)),
-                      ),
-                    ),
-                    Text('${(ms / 1000).toStringAsFixed(2)}초'),
-                  ],
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: FilledButton(onPressed: () => Navigator.pop(sheet, ms), child: const Text('이 장면에 적용')),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-    if (result == null || c.selectedScene?['id'] != shot['id']) return;
-    await _editScene((s) => s['fade_out_ms'] = result);
-  }
-
   Future<void> sceneTransition() async {
     final i = _scene;
-    if (i != null) await _transitionAt(i);
-  }
-
-  // The renderer stores the transition on the incoming scene. Capture the
-  // destination before opening the sheet, independently of later selection.
-  Future<void> _transitionAt(int i) async {
-    if (i < 1 || i >= c.project.scenes.length) return;
-    if (c.playing) c.pause();
-    final target = c.project.scenes[i];
-    final t = await pickTransition(context, target['transition'] as Json, '$i번 → ${i + 1}번 장면 전환', applyLabel: '이곳만 적용');
-    if (t == null || i >= c.project.scenes.length || c.project.scenes[i]['id'] != target['id']) return;
-    final scene = copyJson(c.project.scenes[i])..['transition'] = t;
-    await _run('set_scene', {'index': i, 'scene': scene});
+    final target = c.selectedScene;
+    if (i == null || target == null) return;
+    c.pause();
+    final result = await editTransitions(context, target, i);
+    if (result == null || !context.mounted || c.selectedScene?['id'] != target['id'] || _scene != i) return;
+    if (result.changes.isNotEmpty) {
+      final scene = copyJson(c.selectedScene!)..addAll(result.changes);
+      try {
+        await c.run('set_scene', {'index': i, 'scene': scene});
+      } on EngineError catch (e) {
+        if (context.mounted) _error(e.message);
+        return;
+      }
+    }
+    if (result.entrances && context.mounted && c.selectedScene?['id'] == target['id']) c.openEntrances();
   }
 
   Future<void> sceneLook() async {
@@ -772,7 +712,6 @@ class Tools {
     final r = c.range;
     if (r == null || r.$2 == 0) return;
     final from = r.$1 == 0 ? 1 : r.$1;
-    if (from == r.$2) return _transitionAt(from);
     if (c.playing) c.pause();
     final count = r.$2 - from + 1;
     final t = await pickTransition(context, c.project.scenes[from]['transition'] as Json, '선택한 장면으로 들어오는 전환', applyLabel: '$count곳에 적용');
@@ -788,7 +727,9 @@ class Tools {
 
   /// Still pictures and hard cuts for the selected scenes.
   Future<void> rangeClean() => _editRange((s) {
+    s['fade_in_ms'] = 0;
     s['fade_out_ms'] = 0;
+    s['fade_out_photo_only'] = true;
     s['transition'] = {'kind': 'None', 'duration_ms': 400};
     for (final cell in (s['cells'] as List).cast<Json>()) {
       cell['motion'] = 'None';
@@ -1021,14 +962,12 @@ class Tools {
           ToolItem(ToolCode.split, split),
           ToolItem(ToolCode.duration, duration, enabled: !edges.ends.contains(end)),
           ToolItem(ToolCode.layout, sceneTemplate),
-          ToolItem(ToolCode.entrance, c.openEntrances),
+          ToolItem(ToolCode.transition, sceneTransition),
           ToolItem(ToolCode.motion, motion),
           ToolItem(ToolCode.fit, fitToggle),
           ToolItem(ToolCode.rotate, rotate),
           ToolItem(ToolCode.reset, resetFraming),
           ToolItem(ToolCode.look, sceneLook),
-          ToolItem(ToolCode.transition, sceneTransition, enabled: (c.scene ?? 0) > 0),
-          ToolItem(ToolCode.fadeOut, fadeOut),
           ToolItem(ToolCode.duplicate, duplicate, enabled: !edges.ends.any((t) => t > end)),
           ToolItem(ToolCode.earlier, () => move(-1), enabled: (c.scene ?? 0) > 0),
           ToolItem(ToolCode.later, () => move(1), enabled: (c.scene ?? 0) < c.project.scenes.length - 1),
@@ -1340,60 +1279,6 @@ class _TemplateIcon extends CustomPainter {
 
   @override
   bool shouldRepaint(_TemplateIcon old) => old.t != t;
-}
-
-Future<Json?> pickTransition(BuildContext context, Json current, String title, {required String applyLabel}) {
-  var kind = current['kind'] as String;
-  final duration = current['duration_ms'] as int? ?? 0;
-  var ms = (duration <= 0 ? 400 : duration.clamp(100, 2000)).toDouble();
-  return showModalBottomSheet<Json>(
-    context: context,
-    builder: (context) => StatefulBuilder(
-      builder: (context, set) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _SheetTitle(title),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final e in transitions.entries) ChoiceChip(label: Text(e.value), selected: e.key == kind, onSelected: (_) => set(() => kind = e.key)),
-                ],
-              ),
-            ),
-            if (kind != 'None')
-              Row(
-                children: [
-                  const SizedBox(width: 20),
-                  const Text('길이'),
-                  Expanded(
-                    child: Slider(
-                      value: ms,
-                      min: 100,
-                      max: 2000,
-                      divisions: 19,
-                      label: '${(ms / 1000).toStringAsFixed(1)}초',
-                      onChanged: (v) => set(() => ms = v),
-                    ),
-                  ),
-                  SizedBox(width: 44, child: Text('${(ms / 1000).toStringAsFixed(1)}초')),
-                ],
-              ),
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: SizedBox(
-                width: double.infinity,
-                child: FilledButton(onPressed: () => Navigator.pop(context, {'kind': kind, 'duration_ms': ms.round()}), child: Text(applyLabel)),
-              ),
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
 }
 
 const _palette = <List<int>>[
