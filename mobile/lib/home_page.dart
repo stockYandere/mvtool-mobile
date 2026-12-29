@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import 'editor/controller.dart';
 import 'editor/editor_page.dart';
+import 'editor/music_direction.dart';
 import 'editor/tool_layout_page.dart';
 import 'engine.dart';
 import 'model.dart';
@@ -28,6 +29,7 @@ class _Saved {
   final Directory dir;
   final Json meta;
   String get name => (meta['name'] as String?) ?? '새 프로젝트';
+  bool get music => meta['music_plan'] is Json;
   int get updated => (meta['updated'] as int?) ?? 0;
 }
 
@@ -109,12 +111,40 @@ class _HomePageState extends State<HomePage> {
     if (!mounted) return;
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
-        builder: (_) => ToolLayoutPage(
-          initial: saved is Json ? saved : {},
-          save: (layouts) => Native.saveSetting('tool_layouts', layouts),
-        ),
+        builder: (_) => ToolLayoutPage(initial: saved is Json ? saved : {}, save: (layouts) => Native.saveSetting('tool_layouts', layouts)),
       ),
     );
+  }
+
+  bool _openingMusic = false;
+
+  Future<void> _music([Directory? existing]) async {
+    if (_root == null || _openingMusic) return;
+    _openingMusic = true;
+    _exitWindow.stop();
+    _exitWindow.reset();
+    final dir = existing ?? Directory('${_root!.path}/${DateTime.now().millisecondsSinceEpoch}');
+    try {
+      if (existing == null) {
+        dir.createSync();
+        await widget.engine.call('new', {'width': 1920, 'height': 1080});
+      }
+      final c = await EditorController.open(widget.engine, dir);
+      try {
+        if (!mounted) return;
+        final route = MaterialPageRoute<void>(builder: (_) => MusicDirectionPage(c: c));
+        await Navigator.of(context).push(route);
+        await route.completed;
+      } finally {
+        c.dispose();
+      }
+      if (existing == null && dir.existsSync() && dir.listSync().isEmpty) dir.deleteSync();
+      await _load();
+    } catch (e) {
+      if (mounted) toast(context, '음악 연출을 열지 못했어요 · $e');
+    } finally {
+      _openingMusic = false;
+    }
   }
 
   Future<void> _open(Directory dir) async {
@@ -208,6 +238,8 @@ class _HomePageState extends State<HomePage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (p.music)
+              ListTile(leading: const Icon(Icons.movie_outlined), title: const Text('일반 편집기에서 열기'), onTap: () => Navigator.pop(context, 'edit')),
             ListTile(leading: const Icon(Icons.edit), title: const Text('이름 바꾸기'), onTap: () => Navigator.pop(context, 'rename')),
             ListTile(leading: const Icon(Icons.copy), title: const Text('복제'), onTap: () => Navigator.pop(context, 'copy')),
             ListTile(
@@ -221,6 +253,8 @@ class _HomePageState extends State<HomePage> {
     );
     if (!mounted) return;
     switch (action) {
+      case 'edit':
+        return _open(p.dir);
       case 'rename':
         final name = await askText(context, '프로젝트 이름', p.name);
         if (name != null && name.trim().isNotEmpty) {
@@ -250,11 +284,7 @@ class _HomePageState extends State<HomePage> {
         appBar: _chosen.isEmpty
             ? AppBar(
                 actions: [
-                  TextButton.icon(
-                    onPressed: _editTools,
-                    icon: const Icon(Icons.tune, size: 19),
-                    label: const Text('도구 편집'),
-                  ),
+                  TextButton.icon(onPressed: _editTools, icon: const Icon(Icons.tune, size: 19), label: const Text('도구 편집')),
                   const UpdateButton(),
                 ],
                 title: const Text('MV Tool', style: TextStyle(fontWeight: FontWeight.w700)),
@@ -272,27 +302,40 @@ class _HomePageState extends State<HomePage> {
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-                child: Material(
-                  color: accent,
-                  borderRadius: BorderRadius.circular(14),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(14),
-                    onTap: _create,
-                    child: const SizedBox(
-                      height: 96,
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(Icons.add_circle_outline, size: 30, color: Colors.white),
-                          SizedBox(width: 10),
-                          Text(
-                            '새 프로젝트',
-                            style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700, color: Colors.white),
+                child: Row(
+                  children: [
+                    for (final music in [false, true]) ...[
+                      if (music) const SizedBox(width: 10),
+                      Expanded(
+                        child: Material(
+                          color: music ? audioColor : accent,
+                          borderRadius: BorderRadius.circular(14),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(14),
+                            onTap: _root == null || _chosen.isNotEmpty
+                                ? null
+                                : music
+                                ? () => _music()
+                                : _create,
+                            child: SizedBox(
+                              height: 96,
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(music ? Icons.graphic_eq : Icons.add_circle_outline, size: 28, color: Colors.white),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    music ? '음악 연출' : '새 프로젝트',
+                                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: Colors.white),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
-                        ],
+                        ),
                       ),
-                    ),
-                  ),
+                    ],
+                  ],
                 ),
               ),
             ),
@@ -332,20 +375,20 @@ class _HomePageState extends State<HomePage> {
                           ? Image.file(File(thumb), fit: BoxFit.cover, cacheWidth: 168)
                           : Container(
                               color: panel,
-                              child: const Icon(Icons.movie_outlined, color: Colors.white38),
+                              child: Icon(p.music ? Icons.graphic_eq : Icons.movie_outlined, color: p.music ? Colors.tealAccent : Colors.white38),
                             ),
                     ),
                   ),
                   title: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
                   subtitle: Text(
-                    '${formatTime(ms)} · ${when.month}월 ${when.day}일 ${when.hour}:${when.minute.toString().padLeft(2, '0')}',
+                    '${p.music ? '음악 연출 · ' : ''}${formatTime(ms)} · ${when.month}월 ${when.day}일 ${when.hour}:${when.minute.toString().padLeft(2, '0')}',
                     style: const TextStyle(color: Colors.white54, fontSize: 12),
                   ),
                   selected: _chosen.contains(p.dir.path),
                   trailing: _chosen.isEmpty
                       ? IconButton(icon: const Icon(Icons.more_vert), onPressed: () => _menu(p))
                       : Checkbox(value: _chosen.contains(p.dir.path), onChanged: (_) => _toggle(p)),
-                  onTap: () => _chosen.isEmpty ? _open(p.dir) : _toggle(p),
+                  onTap: () => _chosen.isEmpty ? (p.music ? _music(p.dir) : _open(p.dir)) : _toggle(p),
                   onLongPress: () => _toggle(p),
                 );
               },

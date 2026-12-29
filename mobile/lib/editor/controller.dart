@@ -647,7 +647,19 @@ class EditorController extends ChangeNotifier {
     _writeMeta();
   }
 
-  void _writeMeta() => File('${dir.path}/meta.json').writeAsStringSync(jsonEncode(_meta));
+  Json? get musicPlan => _meta['music_plan'] as Json?;
+
+  void storeMusicPlan(Json plan) {
+    _meta['music_plan'] = plan;
+    _meta['updated'] = DateTime.now().millisecondsSinceEpoch;
+    _writeMeta();
+  }
+
+  void _writeMeta() {
+    final tmp = File('${dir.path}/meta.json.tmp');
+    tmp.writeAsStringSync(jsonEncode(_meta));
+    tmp.renameSync('${dir.path}/meta.json');
+  }
 
   Future<void> rename(String name) async {
     _meta['name'] = name;
