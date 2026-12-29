@@ -1,6 +1,10 @@
 // Start screen: new project (pick a frame shape) and the saved projects.
 
+import 'dart:async';
 import 'dart:convert';
+
+import 'editor/direction_link.dart';
+
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -80,8 +84,82 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    _load();
+    _arrivals = Native.framesReady.listen((_) => _receive());
+    _load().then((_) {
+      if (mounted) _receive();
+    });
     checkAtLaunch();
+  }
+
+  late final StreamSubscription<void> _arrivals;
+  MaterialPageRoute<void>? _musicRoute;
+  bool _importing = false;
+  bool _again = false;
+  @override
+  void dispose() {
+    _arrivals.cancel();
+    super.dispose();
+  }
+
+  Future<void> _receive() async {
+    if (_root == null || !mounted) return;
+    if (_importing) {
+      _again = true;
+      return;
+    }
+    _importing = true;
+    var showing = false;
+    final progress = Native.importProgress.listen((pair) {
+      if (!mounted || showing) return;
+      showing = true;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          duration: const Duration(minutes: 5),
+          content: StreamBuilder<(int, int)>(
+            stream: Native.importProgress,
+            initialData: pair,
+            builder: (_, s) => Text('Pocket 그림 가져오는 중 · ${s.data!.$1}/${s.data!.$2}'),
+          ),
+        ),
+      );
+    });
+    try {
+      final data = await Native.takeFrames();
+      if (data == null || !mounted) return;
+      final (dir, missing) = await importDirection(_root!, data.cast<String, dynamic>());
+      if (!mounted) return;
+      final route = _musicRoute;
+      if (route != null && route.isCurrent) {
+        Navigator.of(context).pop();
+        await route.completed;
+      }
+      if (!mounted) return;
+      await _load();
+      if (!mounted) return;
+      if (showing) ScaffoldMessenger.of(context).removeCurrentSnackBar();
+      final ready = ModalRoute.of(context)?.isCurrent == true;
+      toast(context, '자동 배치 완료${missing == 0 ? "" : " · 미생성 $missing장 빈칸 유지"}${ready ? "" : " · 내 프로젝트에서 편집본을 여세요"}');
+      if (ready) unawaited(_open(dir));
+    } catch (e) {
+      if (mounted) {
+        if (showing) ScaffoldMessenger.of(context).removeCurrentSnackBar();
+        toast(
+          context,
+          e is PlatformException
+              ? (e.message ?? '그림 가져오기 실패')
+              : e is FormatException
+              ? e.message
+              : '원본 연출 프로젝트와 저장 공간을 확인해 주세요.',
+        );
+      }
+    } finally {
+      await progress.cancel();
+      _importing = false;
+      if (_again && mounted) {
+        _again = false;
+        _receive();
+      }
+    }
   }
 
   Future<void> _load() async {
@@ -133,9 +211,11 @@ class _HomePageState extends State<HomePage> {
       try {
         if (!mounted) return;
         final route = MaterialPageRoute<void>(builder: (_) => MusicDirectionPage(c: c));
+        _musicRoute = route;
         await Navigator.of(context).push(route);
         await route.completed;
       } finally {
+        _musicRoute = null;
         c.dispose();
       }
       if (existing == null && dir.existsSync() && dir.listSync().isEmpty) dir.deleteSync();

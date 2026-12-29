@@ -1,6 +1,8 @@
 package io.github.stockyandere.mvtool
 
 import android.Manifest
+import java.io.File
+import androidx.core.content.FileProvider
 import android.content.ActivityNotFoundException
 import android.content.ContentValues
 import android.content.Intent
@@ -48,8 +50,77 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == "io.github.stockyandere.mvtool.IMPORT_FRAMES") {
+            setIntent(intent)
+            if (::channel.isInitialized) channel.invokeMethod("framesReady", null)
+        }
+    }
+
+    private fun sendDirection(text: String) {
+        val folder = File(cacheDir, "directions").apply { mkdirs() }
+        folder.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 86400000L }?.forEach { it.delete() }
+        val file = File.createTempFile("direction", ".json", folder)
+        file.writeText(text)
+        val uri = FileProvider.getUriForFile(this, "$packageName.updates", file)
+        try {
+            startActivity(Intent("com.stockyandere.mvstoryboard.IMPORT_DIRECTION")
+                .setPackage("com.stockyandere.mvstoryboard")
+                .setDataAndType(uri, "application/json")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        } catch (_: ActivityNotFoundException) {
+            error("MV Storyboard를 1.5.5 이상으로 업데이트해 주세요.")
+        }
+    }
+
+    private fun takeFrames(incoming: Intent): Map<String, Any> {
+        val id = incoming.getStringExtra("plan_id").orEmpty()
+        require(id.matches(Regex("[0-9]{10,18}-[a-f0-9]{24}"))) { "잘못된 연출 번호" }
+        val plan = File(filesDir, "projects/${id.substringBefore('-')}/direction.json")
+        require(plan.isFile && org.json.JSONObject(plan.readText()).optString("id") == id) {
+            "원본 음악 연출을 찾지 못했어요. 해당 연출을 다시 보내 주세요."
+        }
+        val clip = requireNotNull(incoming.clipData)
+        require(clip.itemCount in 1..1000)
+        val pictures = mutableMapOf<String,String>()
+        try {
+            for (i in 0 until clip.itemCount) {
+                val uri = requireNotNull(clip.getItemAt(i).uri)
+                val parts = uri.pathSegments
+                require(uri.scheme == "content" && uri.authority == "com.example.novelaiaccount.r.mvframes" &&
+                    parts.size == 3 && parts[0] == id && parts[1].matches(Regex("[0-9A-Z]+-[0-9A-Z]+")) && parts[1] !in pictures)
+                pictures[parts[1]] = importer.image(uri).getValue("path") as String
+                main.post { channel.invokeMethod("importProgress", mapOf("done" to i+1, "total" to clip.itemCount)) }
+            }
+            return mapOf("plan_id" to id, "pictures" to pictures)
+        } catch (e: Exception) {
+            pictures.values.forEach { File(it).delete() }
+            throw e
+        }
+    }
+
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "direction" -> {
+                val text = call.argument<String>("text")!!
+                if (call.argument<Boolean>("save") == true) {
+                    background(result) { saveSubtitle("MV-${System.currentTimeMillis()}.json", text, true) }
+                } else {
+                    sendDirection(text)
+                    result.success(null)
+                }
+            }
+            "takeFrames" -> {
+                val incoming = intent
+                if (incoming?.action != "io.github.stockyandere.mvtool.IMPORT_FRAMES" ||
+                    incoming.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) {
+                    result.success(null)
+                } else {
+                    setIntent(Intent())
+                    background(result) { takeFrames(incoming) }
+                }
+            }
             "appVersion" -> result.success(updater.version())
             "updatePath" -> result.success(updater.prepare())
             "verifyUpdate" -> {
@@ -377,11 +448,12 @@ class MainActivity : FlutterActivity() {
     }
 
     /** Saves an .srt into Download/srt (no permission needed); returns where it went. */
-    private fun saveSubtitle(name: String, text: String): String {
+    private fun saveSubtitle(name: String, text: String, direction: Boolean = false): String {
+        val folder = if (direction) "MVTool" else "srt"
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)
-            put(MediaStore.Downloads.MIME_TYPE, "application/x-subrip")
-            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/srt")
+            put(MediaStore.Downloads.MIME_TYPE, if (direction) "application/json" else "application/x-subrip")
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/$folder")
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
         val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
@@ -394,7 +466,7 @@ class MainActivity : FlutterActivity() {
         val saved = contentResolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
         } ?: name
-        return "Download/srt/$saved"
+        return "Download/$folder/$saved"
     }
 
     private fun mediaPermissions(kind: String): Array<String> = when {

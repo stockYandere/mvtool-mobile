@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'direction_link.dart';
+
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -100,6 +104,21 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
     }
     _tick(force: true);
     if (spans.isEmpty) setState(() {});
+  }
+
+  Future<void> _send(bool save) async {
+    c.pause();
+    setState(() => busy = true);
+    try {
+      await c.save();
+      final data = await exportDirection(c.dir, c.project, plan, c.name);
+      final path = await Native.direction(jsonEncode(data), save: save);
+      if (mounted && path != null) toast(context, '연출과 가사 저장 · $path');
+    } catch (e) {
+      if (mounted) toast(context, e is PlatformException ? (e.message ?? '전송 실패') : '연출 전송 실패 · $e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
   }
 
   Future<void> _import(bool music) async {
@@ -293,6 +312,17 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
             child: Text('음악 연출', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
           ),
           actions: [
+            if (span != null)
+              PopupMenuButton<bool>(
+                tooltip: '스토리보드로 보내기',
+                icon: const Icon(Icons.ios_share),
+                enabled: !busy && saveError == null,
+                onSelected: _send,
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: false, child: Text('MV Storyboard로 보내기')),
+                  PopupMenuItem(value: true, child: Text('연출 JSON 저장')),
+                ],
+              ),
             TextButton.icon(
               onPressed: busy ? null : () => _import(true),
               icon: const Icon(Icons.music_note, size: 18),

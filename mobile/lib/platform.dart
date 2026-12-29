@@ -71,6 +71,8 @@ class Native {
     _ready = true;
     _channel.setMethodCallHandler((call) async {
       switch (call.method) {
+        case 'framesReady':
+          _frames.add(null);
         case 'exportProgress':
           _progress.add((call.arguments as num).toDouble());
         case 'importProgress':
@@ -86,6 +88,15 @@ class Native {
     _init();
     return _progress.stream;
   }
+
+  static final _frames = StreamController<void>.broadcast();
+  static Stream<void> get framesReady {
+    _init();
+    return _frames.stream;
+  }
+
+  static Future<Map?> takeFrames() async => android ? await _channel.invokeMapMethod('takeFrames') : null;
+  static Future<String?> direction(String text, {required bool save}) => _channel.invokeMethod<String>('direction', {'text': text, 'save': save});
 
   /// Photos imported so far, and how many were picked.
   static Stream<(int, int)> get importProgress {
