@@ -135,6 +135,38 @@ class _PhotoTrayState extends State<PhotoTray> {
                     ),
                   ),
           ),
+          if (ids.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(left: 4, right: 8),
+              child: Tooltip(
+                message: '간이 영역 사진 ${ids.length}장 전체 삭제',
+                child: Material(
+                  color: panel,
+                  borderRadius: BorderRadius.circular(8),
+                  child: InkWell(
+                    onTap: () => c.tryRun('tray_clear', const {}, (error) {
+                      if (mounted) toast(context, error);
+                    }),
+                    borderRadius: BorderRadius.circular(8),
+                    child: SizedBox(
+                      width: 56,
+                      height: 60,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.delete_outline, size: 21, color: Theme.of(context).colorScheme.error),
+                            const SizedBox(height: 3),
+                            const Text('전체 삭제', style: TextStyle(fontSize: 11)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );

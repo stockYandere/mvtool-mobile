@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import 'editor/controller.dart';
 import 'editor/editor_page.dart';
+import 'editor/tool_layout_page.dart';
 import 'engine.dart';
 import 'model.dart';
 import 'platform.dart';
@@ -99,6 +100,21 @@ class _HomePageState extends State<HomePage> {
       _root = root;
       _projects = list;
     });
+  }
+
+  Future<void> _editTools() async {
+    _exitWindow.stop();
+    _exitWindow.reset();
+    final saved = (await Native.settings())['tool_layouts'];
+    if (!mounted) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => ToolLayoutPage(
+          initial: saved is Json ? saved : {},
+          save: (layouts) => Native.saveSetting('tool_layouts', layouts),
+        ),
+      ),
+    );
   }
 
   Future<void> _open(Directory dir) async {
@@ -233,7 +249,14 @@ class _HomePageState extends State<HomePage> {
       child: Scaffold(
         appBar: _chosen.isEmpty
             ? AppBar(
-                actions: const [UpdateButton()],
+                actions: [
+                  TextButton.icon(
+                    onPressed: _editTools,
+                    icon: const Icon(Icons.tune, size: 19),
+                    label: const Text('도구 편집'),
+                  ),
+                  const UpdateButton(),
+                ],
                 title: const Text('MV Tool', style: TextStyle(fontWeight: FontWeight.w700)),
               )
             : AppBar(

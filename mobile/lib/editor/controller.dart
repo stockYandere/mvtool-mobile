@@ -23,6 +23,9 @@ class EditorController extends ChangeNotifier {
   /// Folder of this project (project.mvproj + meta.json).
   final Directory dir;
   Json project;
+  // Shared by all projects, outside project history.
+  Json toolLayouts = {};
+
   bool canUndo = false;
   bool canRedo = false;
 
@@ -99,6 +102,8 @@ class EditorController extends ChangeNotifier {
     }
     final reply = existing ? await engine.call('open', {'path': file.path}) : await engine.call('get');
     final c = EditorController(engine, dir, reply['project'] as Json);
+    final layouts = (await Native.settings())['tool_layouts'];
+    if (layouts is Json) c.toolLayouts = layouts;
     final meta = File('${dir.path}/meta.json');
     if (meta.existsSync()) c._meta = jsonDecode(meta.readAsStringSync()) as Json;
     await c._afterAudioChange();

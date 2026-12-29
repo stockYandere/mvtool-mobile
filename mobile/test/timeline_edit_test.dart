@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mvtool/editor/controller.dart';
 import 'package:mvtool/editor/timeline.dart';
 import 'package:mvtool/editor/timeline_snap.dart';
+import 'package:mvtool/editor/tool_layout.dart';
+import 'package:mvtool/editor/tool_layout_page.dart';
 import 'package:mvtool/editor/tools.dart';
 import 'package:mvtool/engine.dart';
 import 'package:mvtool/model.dart';
@@ -42,6 +44,81 @@ class _Recorder implements Engine {
 }
 
 void main() {
+  test('custom layouts ignore stale IDs and include newly available tools once', () {
+    final layout = ToolLayout.read(ToolGroup.photo, {
+      'photo': {
+        'visible': ['split', 'split', 'obsolete'],
+        'stored': ['delete', 'split'],
+      },
+    });
+    expect(layout.visible.first, ToolCode.split);
+    expect(layout.stored, [ToolCode.delete]);
+    expect([...layout.visible, ...layout.stored], unorderedEquals(ToolGroup.photo.defaults));
+  });
+
+  testWidgets('tool editor reorders, stores, restores and resets just the current group', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 780));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    Json saved = {};
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ToolLayoutPage(initial: {}, save: (value) async {
+          saved = copyJson(value);
+        }),
+      ),
+    );
+    final start = tester.getCenter(find.text('삭제'));
+    final end = tester.getCenter(find.text('사진 교체'));
+    final drag = await tester.startGesture(start);
+    await tester.pump(const Duration(milliseconds: 650));
+    await drag.moveTo(end);
+    await tester.pump();
+    await drag.up();
+    await tester.pumpAndSettle();
+    ToolLayout read(ToolGroup g) => ToolLayout.read(g, saved);
+    expect(read(ToolGroup.photo).visible.first, ToolCode.delete);
+    await tester.tap(find.text('사진 교체'));
+    await tester.pumpAndSettle();
+    expect(read(ToolGroup.photo).stored, [ToolCode.replace]);
+    await tester.tap(find.text('음악'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('분할'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('사진'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('사진 교체'));
+    await tester.pumpAndSettle();
+    expect(read(ToolGroup.photo).visible.last, ToolCode.replace);
+    await tester.tap(find.text('이 탭 초기화'));
+    await tester.pumpAndSettle();
+    expect(read(ToolGroup.photo).visible, ToolGroup.photo.defaults);
+    expect(read(ToolGroup.music).stored, [ToolCode.split]);
+  });
+
+  testWidgets('photo toolbar starts with replace and delete and omits stored actions', (tester) async {
+    final c = EditorController(_Recorder(), Directory.systemTemp, _fixture());
+    addTearDown(c.dispose);
+    c.select(Sel.scene, scene: 0);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SizedBox(
+      width: 360,
+      child: ListenableBuilder(listenable: c, builder: (context, _) => ToolBar(tools: Tools(c, () => context))),
+    ))));
+    expect(find.text('사진 교체').hitTestable(), findsOneWidget);
+    expect(find.text('삭제').hitTestable(), findsOneWidget);
+    c.toolLayouts = {
+      'photo': {
+        'visible': ['look'],
+        'stored': ['replace', 'delete'],
+      },
+    };
+    c.select(Sel.scene, scene: 1);
+    await tester.pump();
+    expect(find.text('사진 교체'), findsNothing);
+    expect(find.text('삭제'), findsNothing);
+    expect(find.text('수납함'), findsNothing);
+    expect(tester.getCenter(find.text('필터')).dx, lessThan(tester.getCenter(find.text('분할')).dx));
+  });
+
   test('nearest exact SRT boundary wins, even when a cut was visited first', () {
     final p = _fixture();
     p.lyrics.add({'start_ms': 2117, 'end_ms': 3419});

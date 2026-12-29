@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mvtool/engine.dart';
 import 'package:mvtool/model.dart';
 import 'package:mvtool/editor/controller.dart';
+import 'package:mvtool/editor/photo_tray.dart';
 import 'package:mvtool/editor/timeline.dart';
 import 'package:mvtool/editor/tools.dart';
 
@@ -14,6 +15,10 @@ class FakeEngine implements Engine {
   List<int>? cleared;
   @override
   Future<Json> call(String op, [Map<String, Object?> args = const {}]) async {
+    if (op == 'tray_clear') {
+      project = {...project, 'photo_tray': <int>[]};
+      return {'project': project};
+    }
     if (op == 'clear_scenes') {
       cleared = (args['indices'] as List).cast<int>();
       project = copyJson(project);
@@ -30,6 +35,37 @@ class FakeEngine implements Engine {
 }
 
 void main() {
+  testWidgets('one tap clears the whole tray and its partial selection', (tester) async {
+    final project = <String, dynamic>{
+      'scenes': <Json>[],
+      'media': <Json>[],
+      'photo_tray': List.generate(80, (i) => i),
+    };
+    final c = EditorController(FakeEngine(project), Directory.systemTemp, project);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListenableBuilder(
+            listenable: c,
+            builder: (_, _) => SizedBox(width: 360, child: PhotoTray(c: c, onAdd: () {})),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('전체 삭제').hitTestable(), findsOneWidget);
+    c.selectTray([3, 1]);
+    await tester.pump();
+    expect(find.text('넣기 2'), findsOneWidget);
+    await tester.tap(find.text('전체 삭제'));
+    await tester.pump();
+    expect(c.tray, isEmpty);
+    expect(c.traySelection, isEmpty);
+    expect(c.canUndo, isTrue);
+    expect(find.text('전체 삭제'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    c.dispose();
+  });
+
   testWidgets('long press exposes select all and deletes without shifting time', (tester) async {
     final project = <String, dynamic>{
       'settings': {'width': 100, 'height': 100},

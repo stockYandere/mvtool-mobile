@@ -14,13 +14,17 @@ import 'photo_order.dart';
 import '../pickers/gallery_page.dart';
 import '../pickers/music_page.dart';
 import 'lyrics_page.dart';
+import 'tool_layout.dart';
 
 class ToolItem {
-  const ToolItem(this.icon, this.label, this.onTap, {this.enabled = true});
-  final IconData icon;
-  final String label;
+  const ToolItem(this.code, this.onTap, {this.enabled = true, String? label}) : _label = label;
+  final ToolCode code;
+  final String? _label;
   final VoidCallback onTap;
   final bool enabled;
+
+  IconData get icon => code.icon;
+  String get label => _label ?? code.label;
 }
 
 /// Every editing action, shared by the tool bar and other widgets.
@@ -818,93 +822,109 @@ class Tools {
     );
   }
 
+  ToolGroup get group => switch (c.sel) {
+    Sel.none => ToolGroup.main,
+    Sel.scene => c.selectedScene != null && isEmptyScene(c.selectedScene!) ? ToolGroup.gap : ToolGroup.photo,
+    Sel.range => ToolGroup.range,
+    Sel.audio => ToolGroup.music,
+    Sel.lyric => ToolGroup.lyrics,
+    Sel.overlay => c.selectedOverlay?['text'] != null ? ToolGroup.text : ToolGroup.sticker,
+  };
+
   List<ToolItem> items() {
     switch (c.sel) {
       case Sel.scene:
+        final scene = c.selectedScene;
+        final empty = scene != null && isEmptyScene(scene);
         return [
-          ToolItem(Icons.content_cut, '분할', split),
-          ToolItem(Icons.timer_outlined, '길이', duration),
-          ToolItem(Icons.dashboard_outlined, '배치', sceneTemplate),
-          ToolItem(Icons.slow_motion_video, '등장', c.openEntrances, enabled: c.selectedScene != null && !isEmptyScene(c.selectedScene!)),
-          ToolItem(Icons.image_outlined, '사진 교체', replacePhoto),
-          ToolItem(Icons.open_with, '움직임', motion),
-          ToolItem(Icons.crop, '채우기/맞춤', fitToggle),
-          ToolItem(Icons.rotate_90_degrees_cw_outlined, '회전', rotate),
-          ToolItem(Icons.center_focus_strong_outlined, '위치 초기화', resetFraming),
-          ToolItem(Icons.auto_awesome_outlined, '필터', sceneLook),
-          ToolItem(Icons.compare_arrows, '전환', sceneTransition, enabled: (c.scene ?? 0) > 0),
-          ToolItem(Icons.copy_outlined, '복제', duplicate),
-          ToolItem(Icons.arrow_back, '앞으로', () => move(-1)),
-          ToolItem(Icons.arrow_forward, '뒤로', () => move(1)),
-          if (c.selectedScene != null && isEmptyScene(c.selectedScene!)) ToolItem(Icons.add_photo_alternate_outlined, '사진 넣기', () => fillGap(c.scene!)),
-          ToolItem(Icons.delete_outline, c.selectedScene != null && isEmptyScene(c.selectedScene!) ? '빈 곳 없애기' : '삭제', deleteScene),
-          if (c.selectedScene != null && !isEmptyScene(c.selectedScene!)) ToolItem(Icons.vertical_align_center, '당겨서 삭제', pullOut),
+          if (empty)
+            ToolItem(ToolCode.fill, () => fillGap(c.scene!))
+          else ...[
+            ToolItem(ToolCode.replace, replacePhoto),
+            ToolItem(ToolCode.delete, deleteScene),
+          ],
+          ToolItem(ToolCode.split, split),
+          ToolItem(ToolCode.duration, duration),
+          ToolItem(ToolCode.layout, sceneTemplate),
+          ToolItem(ToolCode.entrance, c.openEntrances, enabled: scene != null && !empty),
+          if (empty) ToolItem(ToolCode.replace, replacePhoto),
+          ToolItem(ToolCode.motion, motion),
+          ToolItem(ToolCode.fit, fitToggle),
+          ToolItem(ToolCode.rotate, rotate),
+          ToolItem(ToolCode.reset, resetFraming),
+          ToolItem(ToolCode.look, sceneLook),
+          ToolItem(ToolCode.transition, sceneTransition, enabled: (c.scene ?? 0) > 0),
+          ToolItem(ToolCode.duplicate, duplicate),
+          ToolItem(ToolCode.earlier, () => move(-1)),
+          ToolItem(ToolCode.later, () => move(1)),
+          if (empty) ToolItem(ToolCode.gapDelete, deleteScene),
+          if (scene != null && !empty) ToolItem(ToolCode.pullOut, pullOut),
         ];
       case Sel.range:
         return [
-          ToolItem(Icons.select_all, '전체 선택', () => c.selectRange(0, c.project.scenes.length - 1)),
-          ToolItem(Icons.delete_outline, '삭제 ($_rangeCount)', rangeDelete),
-          ToolItem(Icons.close, '선택 해제', c.deselect),
-          ToolItem(Icons.dashboard_outlined, '배치', rangeTemplate),
-          ToolItem(Icons.swap_horiz, '순서', () => openPhotoOrder(context, c, from: c.range?.$1, to: c.range?.$2)),
-          ToolItem(Icons.timer_outlined, '길이', rangeDuration),
-          ToolItem(Icons.open_with, '움직임', rangeMotion),
-          ToolItem(Icons.compare_arrows, '선택 전환', rangeTransition, enabled: (c.range?.$2 ?? 0) > 0),
-          ToolItem(Icons.auto_awesome_outlined, '필터', rangeLook),
-          ToolItem(Icons.layers_clear_outlined, '효과 없애기', rangeClean),
-          ToolItem(Icons.vertical_align_center, '당겨서 삭제', rangePullOut),
+          ToolItem(ToolCode.all, () => c.selectRange(0, c.project.scenes.length - 1)),
+          ToolItem(ToolCode.delete, rangeDelete, label: '삭제 ($_rangeCount)'),
+          ToolItem(ToolCode.cancel, c.deselect),
+          ToolItem(ToolCode.layout, rangeTemplate),
+          ToolItem(ToolCode.order, () => openPhotoOrder(context, c, from: c.range?.$1, to: c.range?.$2)),
+          ToolItem(ToolCode.duration, rangeDuration),
+          ToolItem(ToolCode.motion, rangeMotion),
+          ToolItem(ToolCode.rangeTransition, rangeTransition, enabled: (c.range?.$2 ?? 0) > 0),
+          ToolItem(ToolCode.look, rangeLook),
+          ToolItem(ToolCode.clearEffects, rangeClean),
+          ToolItem(ToolCode.pullOut, rangePullOut),
         ];
       case Sel.audio:
         return [
-          ToolItem(Icons.content_cut, '분할', musicSplit),
-          ToolItem(Icons.remove_circle_outline, '구간 삭제', musicRemovePart, enabled: c.project.audioParts().length > 1),
-          ToolItem(Icons.volume_up_outlined, '볼륨', musicVolume),
-          ToolItem(Icons.trending_down, '페이드', musicFades),
-          ToolItem(Icons.start, '시작 지점', musicStart),
-          ToolItem(Icons.graphic_eq, '박자 찾기', detectBeat),
-          ToolItem(Icons.library_music_outlined, '교체', addMusic),
-          ToolItem(Icons.music_off_outlined, '음악 빼기', removeMusic),
+          ToolItem(ToolCode.split, musicSplit),
+          ToolItem(ToolCode.removePart, musicRemovePart, enabled: c.project.audioParts().length > 1),
+          ToolItem(ToolCode.volume, musicVolume),
+          ToolItem(ToolCode.fades, musicFades),
+          ToolItem(ToolCode.start, musicStart),
+          ToolItem(ToolCode.beat, detectBeat),
+          ToolItem(ToolCode.musicReplace, addMusic),
+          ToolItem(ToolCode.remove, removeMusic),
         ];
       case Sel.overlay:
         final isText = c.selectedOverlay?['text'] != null;
         return [
-          if (isText) ToolItem(Icons.edit_outlined, '수정', editOverlayText),
-          if (isText) ToolItem(Icons.palette_outlined, '색', overlayColor),
-          if (isText) ToolItem(Icons.font_download_outlined, '글씨체', () => showFontSheet(context, c)),
-          ToolItem(Icons.animation, '등장', overlayAnim),
-          ToolItem(Icons.music_note_outlined, '박자 통통', overlayBounce),
-          if (!isText) ToolItem(Icons.flip, '좌우 반전', overlayFlip),
-          ToolItem(Icons.vertical_align_center, '여기부터', overlayFromHere),
-          ToolItem(Icons.last_page, '끝까지', overlayToEnd),
-          ToolItem(Icons.flip_to_front, '맨 앞으로', overlayToFront),
-          ToolItem(Icons.delete_outline, '삭제', deleteOverlay),
+          if (isText) ToolItem(ToolCode.edit, editOverlayText),
+          if (isText) ToolItem(ToolCode.color, overlayColor),
+          if (isText) ToolItem(ToolCode.font, () => showFontSheet(context, c)),
+          ToolItem(ToolCode.animation, overlayAnim),
+          ToolItem(ToolCode.bounce, overlayBounce),
+          if (!isText) ToolItem(ToolCode.flip, overlayFlip),
+          ToolItem(ToolCode.textStart, overlayFromHere),
+          ToolItem(ToolCode.end, overlayToEnd),
+          ToolItem(ToolCode.front, overlayToFront),
+          ToolItem(ToolCode.delete, deleteOverlay),
         ];
       case Sel.lyric:
         return [
-          ToolItem(Icons.edit_outlined, '수정', editLyric),
-          if (c.project.lyrics.isNotEmpty || c.project.scenes.isNotEmpty) ToolItem(Icons.av_timer, '전체 싱크', () => adjustSync(context, c)),
-          ToolItem(Icons.first_page, '여기서 시작', lyricStartHere),
-          ToolItem(Icons.last_page, '여기서 끝', lyricEndHere),
-          ToolItem(Icons.text_fields, '자막 모양', subtitleStyle),
-          ToolItem(Icons.list_alt, '가사 목록', openLyrics),
-          ToolItem(Icons.delete_outline, '삭제', deleteLyric),
+          ToolItem(ToolCode.edit, editLyric),
+          ToolItem(ToolCode.sync, () => adjustSync(context, c), enabled: c.project.lyrics.isNotEmpty || c.project.scenes.isNotEmpty),
+          ToolItem(ToolCode.lyricsStart, lyricStartHere),
+          ToolItem(ToolCode.lyricsEnd, lyricEndHere),
+          ToolItem(ToolCode.style, subtitleStyle),
+          ToolItem(ToolCode.lyrics, openLyrics),
+          ToolItem(ToolCode.delete, deleteLyric),
         ];
       case Sel.none:
         return [
-          ToolItem(Icons.add_photo_alternate_outlined, '사진', addPhotos),
-          ToolItem(Icons.music_note_outlined, '음악', addMusic),
-          ToolItem(Icons.lyrics_outlined, '가사', openLyrics),
-          if (c.project.lyrics.isNotEmpty || c.project.scenes.isNotEmpty) ToolItem(Icons.av_timer, '전체 싱크', () => adjustSync(context, c)),
-          ToolItem(Icons.auto_fix_high, '자동 맞춤', autoSync, enabled: c.project.scenes.isNotEmpty),
-          ToolItem(Icons.dashboard_outlined, '배치', regroupAll, enabled: c.project.scenes.isNotEmpty),
-          ToolItem(Icons.swap_horiz, '순서', () => openPhotoOrder(context, c), enabled: c.project.scenes.isNotEmpty),
-          ToolItem(Icons.text_fields, '텍스트', addText),
-          ToolItem(Icons.emoji_emotions_outlined, '스티커', addSticker),
-          ToolItem(Icons.auto_awesome_outlined, '필터', lookAll),
-          ToolItem(Icons.all_inclusive, '전체 전환', transitionsAll, enabled: c.project.scenes.length > 1),
-          ToolItem(Icons.aspect_ratio, '화면', frameSettings),
-          ToolItem(Icons.subtitles_outlined, '자막 모양', subtitleStyle),
-          ToolItem(Icons.font_download_outlined, '글씨체', () => showFontSheet(context, c)),
+          ToolItem(ToolCode.photos, addPhotos),
+          ToolItem(ToolCode.music, addMusic),
+          ToolItem(ToolCode.mainLyrics, openLyrics),
+          ToolItem(ToolCode.sync, () => adjustSync(context, c), enabled: c.project.lyrics.isNotEmpty || c.project.scenes.isNotEmpty),
+          ToolItem(ToolCode.autoSync, autoSync, enabled: c.project.scenes.isNotEmpty),
+          ToolItem(ToolCode.layout, regroupAll, enabled: c.project.scenes.isNotEmpty),
+          ToolItem(ToolCode.order, () => openPhotoOrder(context, c), enabled: c.project.scenes.isNotEmpty),
+          ToolItem(ToolCode.text, addText),
+          ToolItem(ToolCode.sticker, addSticker),
+          ToolItem(ToolCode.look, lookAll),
+          ToolItem(ToolCode.transitions, transitionsAll, enabled: c.project.scenes.length > 1),
+          ToolItem(ToolCode.frame, frameSettings),
+          ToolItem(ToolCode.mainStyle, subtitleStyle),
+          ToolItem(ToolCode.font, () => showFontSheet(context, c)),
         ];
     }
   }
@@ -917,7 +937,11 @@ class ToolBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = tools.c;
-    final items = tools.items();
+    final group = tools.group;
+    final actions = {for (final item in tools.items()) item.code: item};
+    final layout = ToolLayout.read(group, c.toolLayouts);
+    final items = layout.visible.map((code) => actions[code]).whereType<ToolItem>();
+    if (items.isEmpty && c.sel == Sel.none) return const SizedBox.shrink();
     return Container(
       color: panel,
       child: SafeArea(
@@ -933,6 +957,7 @@ class ToolBar extends StatelessWidget {
                 ),
               Expanded(
                 child: ListView(
+                  key: ValueKey((group, c.sel == Sel.scene ? c.selectedScene?['id'] : null)),
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                   children: [

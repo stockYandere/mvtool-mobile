@@ -442,6 +442,11 @@ impl Engine {
                     Ok(json!(ids.len()))
                 })
             }
+            "tray_clear" => self.edit(cmd, |p| {
+                // An explicit empty tray survives reopening. None would re-import unused photos.
+                p.photo_tray = Some(Vec::new());
+                Ok(Value::Null)
+            }),
             "tray_insert" => {
                 // Tray photos dropped on the timeline: one-photo scenes at cut `at`, in order.
                 let at: usize = arg(cmd, "at")?;
@@ -915,6 +920,27 @@ mod tests {
         assert_eq!(r["result"], 0);
         assert_eq!(e.project().scenes.len(), 2);
         assert!(e.project().photo_tray.clone().unwrap().is_empty());
+    }
+
+    #[test]
+    fn clearing_only_the_tray_is_one_undo_step() {
+        let e = Engine::default();
+        run(&e, json!({ "op": "new", "width": 1080, "height": 1920 }));
+        run(&e, json!({ "op": "add_images", "paths": ["/a.jpg"] }));
+        run(&e, json!({ "op": "tray_add", "paths": ["/b.jpg", "/c.jpg"] }));
+        let before = e.project();
+        let mut cleared = (*before).clone();
+        cleared.photo_tray = Some(vec![]);
+
+        run(&e, json!({ "op": "tray_clear" }));
+        assert_eq!(*e.project(), cleared);
+        assert!(run(&e, json!({ "op": "tray_clear" })).get("project").is_none());
+        run(&e, json!({ "op": "undo" }));
+        assert_eq!(e.project(), before);
+        run(&e, json!({ "op": "redo" }));
+        assert_eq!(*e.project(), cleared);
+        run(&e, json!({ "op": "tray_add", "paths": ["/d.jpg"] }));
+        assert_eq!(e.project().photo_tray.as_ref().unwrap().len(), 1);
     }
 
     #[test]
