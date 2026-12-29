@@ -428,7 +428,6 @@ class _HomePageState extends State<HomePage> {
             ? AppBar(
                 actions: [
                   TextButton.icon(onPressed: _editTools, icon: const Icon(Icons.tune, size: 19), label: const Text('도구 편집')),
-                  const UpdateButton(),
                 ],
                 title: const Text('MV Tool', style: TextStyle(fontWeight: FontWeight.w700)),
               )
@@ -444,7 +443,7 @@ class _HomePageState extends State<HomePage> {
           slivers: [
             SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+                padding: EdgeInsets.fromLTRB(16, 8, 16, Native.android ? 8 : 20),
                 child: Row(
                   children: [
                     for (final music in [false, true]) ...[
@@ -482,6 +481,7 @@ class _HomePageState extends State<HomePage> {
                 ),
               ),
             ),
+            if (Native.android && _chosen.isEmpty) const SliverToBoxAdapter(child: LinkedUpdates()),
             if (_projects.isNotEmpty)
               const SliverToBoxAdapter(
                 child: Padding(

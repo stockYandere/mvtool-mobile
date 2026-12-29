@@ -1,183 +1,209 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'platform.dart';
-import 'theme.dart';
+import 'update_center.dart';
 import 'update_release.dart';
 
-const _channel = MethodChannel('mvtool/platform');
-final _available = ValueNotifier<UpdateRelease?>(null);
-Future<String>? _checking;
-
-/// Home and editor share the startup check without interrupting playback or import.
-Future<String> _check() => _checking ??= _fetch().whenComplete(() => _checking = null);
-
-Future<String> _fetch() async {
-  try {
-    final installed = (await _channel.invokeMethod<String>('appVersion'))!;
-    _available.value = await UpdateRelease.latest(installed);
-    return _available.value == null ? '현재 버전 $installed · 최신 버전입니다' : '새 버전 ${_available.value!.version}을 설치할 수 있어요.';
-  } catch (_) {
-    return '업데이트를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.';
-  }
-}
+final _updates = UpdateCenter(UpdateService());
 
 void checkAtLaunch() {
-  if (Native.android) unawaited(_check());
+  if (Native.android) unawaited(_updates.refresh());
 }
 
+// This existing shortcut is deliberately limited to MVTool in the editor.
 class UpdateButton extends StatelessWidget {
-  const UpdateButton({super.key, this.beforeInstall, this.enabled = true});
-  final Future<void> Function()? beforeInstall;
+  const UpdateButton({super.key, required this.beforeInstall, required this.enabled});
+  final Future<void> Function() beforeInstall;
   final bool enabled;
 
   @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _updates,
+    builder: (context, _) => !_updates.available.containsKey(LinkedApp.tool)
+        ? const SizedBox.shrink()
+        : TextButton(
+            style: TextButton.styleFrom(foregroundColor: Colors.amber, padding: const EdgeInsets.symmetric(horizontal: 6)),
+            onPressed: !enabled || _updates.busy ? null : () => _show(context, _updates, beforeInstall),
+            child: const Text('업데이트'),
+          ),
+  );
+}
+
+class LinkedUpdates extends StatelessWidget {
+  const LinkedUpdates({super.key, this.center});
+  final UpdateCenter? center;
+
+  @override
   Widget build(BuildContext context) {
-    if (!Native.android) return const SizedBox.shrink();
-    return ValueListenableBuilder<UpdateRelease?>(
-      valueListenable: _available,
-      builder: (context, update, _) {
-        if (update == null) {
-          if (beforeInstall != null) return const SizedBox.shrink();
-          return IconButton(
-            tooltip: '업데이트 확인',
-            icon: const Icon(Icons.system_update),
-            onPressed: () async {
-              final status = await _check();
-              if (context.mounted) toast(context, status);
-            },
-          );
-        }
-        return TextButton(
-          style: TextButton.styleFrom(foregroundColor: Colors.amber, padding: const EdgeInsets.symmetric(horizontal: 6)),
-          onPressed: !enabled
-              ? null
-              : () => showDialog<void>(
-                  context: context,
-                  barrierDismissible: false,
-                  builder: (_) => _Download(release: update, beforeInstall: beforeInstall),
+    final c = center ?? _updates;
+    return ListenableBuilder(
+      listenable: c,
+      builder: (context, _) {
+        final count = c.available.length;
+        final status = c.checking
+            ? '확인 중…'
+            : count > 0
+            ? '$count개'
+            : c.errors.isNotEmpty
+            ? '확인 실패'
+            : '최신';
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 12, 12),
+          child: Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: c.busy ? null : () => _show(context, c, null),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: count > 0 ? Colors.amber : Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.system_update, size: 19),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Text('연계 앱 전체 업데이트')),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(status, style: const TextStyle(fontSize: 12)),
+                    ],
+                  ),
                 ),
-          child: const Text('업데이트'),
+              ),
+              IconButton(tooltip: '업데이트 다시 확인', onPressed: c.busy ? null : c.refresh, icon: const Icon(Icons.refresh, size: 21)),
+            ],
+          ),
         );
       },
     );
   }
 }
 
-class _Download extends StatefulWidget {
-  const _Download({required this.release, required this.beforeInstall});
-  final UpdateRelease release;
-  final Future<void> Function()? beforeInstall;
-
-  @override
-  State<_Download> createState() => _DownloadState();
-}
-
-class _DownloadState extends State<_Download> {
-  final _http = UpdateRelease.client();
-  int? progress;
-  String? error;
-  bool cancelled = false;
-  bool installing = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _start();
+void _show(BuildContext context, UpdateCenter c, Future<void> Function()? saveEditor) {
+  final apps = saveEditor == null ? LinkedApp.values : [LinkedApp.tool];
+  if (c.available.isNotEmpty) {
+    unawaited(c.run(saveEditor: saveEditor));
+  } else {
+    unawaited(c.refresh());
   }
-
-  Future<void> _start() async {
-    File? file;
-    try {
-      await widget.beforeInstall?.call();
-    } catch (_) {
-      if (mounted) setState(() => error = '프로젝트를 저장하지 못해 업데이트를 중단했어요.');
-      return;
-    }
-    try {
-      if (cancelled || !mounted) return;
-      final path = (await _channel.invokeMethod<String>('updatePath'))!;
-      if (cancelled || !mounted) return;
-      file = File(path);
-      await widget.release.download(_http, file, (value) {
-        if (mounted && !cancelled) setState(() => progress = value);
-      });
-      if (!mounted || cancelled) return;
-      await _channel.invokeMethod<bool>('verifyUpdate', {'version': widget.release.version, 'digest': widget.release.digest});
-      if (!mounted || cancelled) return;
-      setState(() => installing = true);
-      await _channel.invokeMethod<void>('installUpdate');
-      if (mounted) Navigator.pop(context);
-    } on PlatformException catch (e) {
-      if (mounted) setState(() => error = e.message ?? '설치 화면을 열지 못했어요.');
-    } on FileSystemException {
-      if (mounted) setState(() => error = '설치 파일을 저장하지 못했어요. 저장 공간을 확인해 주세요.');
-    } catch (_) {
-      if (mounted) setState(() => error = '다운로드에 실패했어요. 연결 상태를 확인하고 다시 시도해 주세요.');
-    } finally {
-      _http.close(force: true);
-      if (file != null) {
-        try {
-          if (await file.exists()) await file.delete();
-        } on FileSystemException {
-          // A later download replaces this private temporary file.
-        }
-      }
-      if (mounted && cancelled) Navigator.pop(context);
-    }
-  }
-
-  @override
-  void dispose() {
-    _http.close(force: true);
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => PopScope(
-    canPop: error != null,
-    child: AlertDialog(
-      title: Text('MV Tool ${widget.release.version}'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (error != null)
-            Text(error!)
-          else ...[
-            Text(
-              cancelled
-                  ? '취소 중…'
-                  : installing
-                  ? '설치 화면 여는 중…'
-                  : progress == 100
-                  ? '설치 파일 확인 중…'
-                  : '다운로드 중 · ${progress ?? 0}%',
+  showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (dialog) => ListenableBuilder(
+      listenable: c,
+      builder: (context, _) {
+        final active = c.active;
+        final progress = c.progress;
+        final pending = apps.any(c.available.containsKey);
+        final failed = apps.any(c.errors.containsKey);
+        return PopScope(
+          canPop: !c.busy,
+          child: AlertDialog(
+            scrollable: true,
+            insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
+            title: Text(saveEditor == null ? '연계 앱 업데이트' : 'MVTool 업데이트', style: const TextStyle(fontSize: 19)),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final app in apps) _AppRow(app, c),
+                if (c.running || c.checking) ...[
+                  const SizedBox(height: 8),
+                  LinearProgressIndicator(value: progress == null ? null : progress / 100),
+                  const SizedBox(height: 10),
+                  Text(
+                    c.checking
+                        ? '새 버전 확인 중…'
+                        : c.stopping
+                        ? '취소 중…'
+                        : active == null
+                        ? '설정이 열리면 ‘이 출처 허용’을 켜고 돌아오세요.'
+                        : progress == null
+                        ? '${active.label} · 파일 검증 및 설치 중…'
+                        : '${active.label} · 다운로드 $progress%',
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ] else if (c.message != null)
+                  Text(c.message!)
+                else if (!pending && !failed)
+                  Text(c.completed.isNotEmpty ? '업데이트를 완료했어요.' : '설치된 앱이 모두 최신 버전이에요.'),
+              ],
             ),
-            const SizedBox(height: 10),
-            LinearProgressIndicator(value: (progress ?? 0) / 100),
-            const SizedBox(height: 12),
-            const Text('처음 설치할 때 권한 설정이 열리면 ‘이 출처 허용’을 켜고 돌아오세요.', style: TextStyle(fontSize: 13)),
-          ],
-        ],
-      ),
-      actions: [
-        if (error != null)
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('닫기'))
-        else if (!installing)
-          TextButton(
-            onPressed: cancelled
-                ? null
-                : () {
-                    setState(() => cancelled = true);
-                    _http.close(force: true);
-                  },
-            child: const Text('취소'),
+            actions: [
+              if (c.canCancel) TextButton(onPressed: c.cancel, child: const Text('취소')),
+              if (!c.busy) ...[
+                TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('닫기')),
+                if (failed) TextButton(onPressed: c.refresh, child: const Text('다시 확인')),
+                if (pending)
+                  FilledButton(
+                    onPressed: () => c.run(saveEditor: saveEditor),
+                    child: Text(saveEditor == null ? '전체 업데이트' : '업데이트'),
+                  ),
+              ],
+            ],
           ),
-      ],
+        );
+      },
     ),
   );
+}
+
+class _AppRow extends StatelessWidget {
+  const _AppRow(this.app, this.center);
+  final LinkedApp app;
+  final UpdateCenter center;
+
+  @override
+  Widget build(BuildContext context) {
+    final current = center.versions[app];
+    final release = center.available[app];
+    final error = center.errors[app];
+    final state = center.checking
+        ? '확인 중'
+        : error ??
+              (current == null
+                  ? '미설치'
+                  : center.completed.contains(app)
+                  ? '완료'
+                  : center.active == app
+                  ? '진행 중'
+                  : release == null
+                  ? '최신'
+                  : '대기');
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(app.label, style: const TextStyle(fontWeight: FontWeight.w600)),
+                if (current != null)
+                  Text(release == null ? current : '$current → ${release.version}', style: const TextStyle(fontSize: 12, color: Colors.white70)),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              state,
+              textAlign: TextAlign.end,
+              style: TextStyle(
+                fontSize: 13,
+                color: error != null
+                    ? Colors.orange
+                    : center.active == app
+                    ? Colors.amber
+                    : Colors.white70,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

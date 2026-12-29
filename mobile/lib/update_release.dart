@@ -6,13 +6,55 @@ const _repo = 'stockYandere/mvtool-mobile';
 final _version = RegExp(r'^\d+\.\d+\.\d+$');
 const _timeout = Duration(seconds: 18);
 
+// The host must update last: Android can terminate it during replacement.
+enum LinkedApp {
+  storyboard('MV Storyboard', 'com.stockyandere.mvstoryboard', 'mv-storyboard'),
+  pocket('NAI Pocket', 'com.example.novelaiaccount.r', 'nai-pocket'),
+  tool('MVTool', 'io.github.stockyandere.mvtool', 'mvtool-mobile');
+
+  const LinkedApp(this.label, this.package, this.id);
+  final String label, package, id;
+
+  Uri get feed => this == LinkedApp.tool
+      ? Uri.https('api.github.com', '/repos/$_repo/releases/latest')
+      : Uri.https('raw.githubusercontent.com', '/stockYandere/myapps/main/apps/$id/latest.json');
+}
+
 class UpdateRelease {
-  const UpdateRelease(this.version, this.size, this.digest);
+  const UpdateRelease(this.version, this.size, this.digest, {this.app = LinkedApp.tool, this.code});
+  final LinkedApp app;
   final String version;
   final int size;
   final String digest;
-  String get name => 'MVTool-$version.apk';
-  Uri get url => Uri.https('github.com', '/$_repo/releases/download/v$version/$name');
+  final int? code;
+  String get _slug => version.replaceAll('(R)', 'R');
+  String get name => switch (app) {
+    LinkedApp.tool => 'MVTool-$version.apk',
+    LinkedApp.storyboard => 'MV-Storyboard-$version.apk',
+    LinkedApp.pocket => 'NAI-Pocket-$_slug.apk',
+  };
+  Uri get url => switch (app) {
+    LinkedApp.tool => Uri.https('github.com', '/$_repo/releases/download/v$version/$name'),
+    LinkedApp.storyboard => Uri.https('raw.githubusercontent.com', '/stockYandere/myapps/main/apps/mv-storyboard/$name'),
+    LinkedApp.pocket => Uri.https('github.com', '/stockYandere/myapps/releases/download/nai-pocket-v$_slug/$name'),
+  };
+
+  static UpdateRelease? companion(LinkedApp app, Map<String, dynamic> data, int installedCode) {
+    if (app == LinkedApp.tool || data['app'] != app.id || data['packageName'] != app.package) {
+      throw const FormatException('Wrong companion');
+    }
+    final code = data['versionCode'] as int;
+    final version = data['versionName'] as String;
+    final size = data['size'] as int;
+    final digest = data['sha256'] as String;
+    final validVersion = app == LinkedApp.pocket ? RegExp(r'^\d+\.\d+\.\d+\(R\)$') : _version;
+    if (code <= 0 || !validVersion.hasMatch(version) || !RegExp(r'^[a-f0-9]{64}$').hasMatch(digest) || size <= 0 || size > 256 * 1024 * 1024) {
+      throw const FormatException('Invalid companion metadata');
+    }
+    final release = UpdateRelease(version, size, digest, app: app, code: code);
+    if (data['apkUrl'] != release.url.toString()) throw const FormatException('Unexpected release source');
+    return code > installedCode ? release : null;
+  }
 
   static UpdateRelease? parse(Map<String, dynamic> data, String installed) {
     if (data['draft'] == true || data['prerelease'] == true) return null;
@@ -41,16 +83,17 @@ class UpdateRelease {
     ..userAgent = 'MVTool-Android'
     ..connectionTimeout = const Duration(seconds: 8);
 
-  static Future<UpdateRelease?> latest(String installed) async {
+  static Future<UpdateRelease?> latest(String installed, {LinkedApp app = LinkedApp.tool, int installedCode = 0}) async {
     final http = client();
     try {
-      final request = await http.getUrl(Uri.https('api.github.com', '/repos/$_repo/releases/latest'));
+      final request = await http.getUrl(app.feed).timeout(_timeout);
       request.followRedirects = false;
-      request.headers.set('Accept', 'application/vnd.github+json');
+      if (app == LinkedApp.tool) request.headers.set('Accept', 'application/vnd.github+json');
       final response = await request.close().timeout(_timeout);
       if (response.statusCode != 200) throw HttpException('GitHub ${response.statusCode}');
       final body = await response.transform(utf8.decoder).join().timeout(_timeout);
-      return parse(jsonDecode(body) as Map<String, dynamic>, installed);
+      final data = jsonDecode(body) as Map<String, dynamic>;
+      return app == LinkedApp.tool ? parse(data, installed) : companion(app, data, installedCode);
     } finally {
       http.close(force: true);
     }
@@ -59,7 +102,7 @@ class UpdateRelease {
   Future<void> download(HttpClient http, File file, void Function(int) progress) async {
     var uri = url;
     for (var i = 0; i < 5; i++) {
-      final request = await http.getUrl(uri);
+      final request = await http.getUrl(uri).timeout(_timeout);
       request.followRedirects = false;
       final response = await request.close().timeout(_timeout);
       if (response.isRedirect) {

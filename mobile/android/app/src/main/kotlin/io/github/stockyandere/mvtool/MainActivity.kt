@@ -28,7 +28,7 @@ class MainActivity : FlutterActivity() {
     private lateinit var channel: MethodChannel
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
-    private val updater by lazy { UpdateInstaller(applicationContext) }
+    private val updater by lazy { UpdateInstaller(this, worker) }
     private var pendingInstall: MethodChannel.Result? = null
     private val importer by lazy { Importer(this) }
     private val library by lazy { MediaLibrary(this) }
@@ -145,20 +145,19 @@ class MainActivity : FlutterActivity() {
                     else background(result) { takeFrames(incoming) }
                 }
             }
-            "appVersion" -> result.success(updater.version())
+            "updateVersions" -> background(result) { updater.versions() }
             "updatePath" -> result.success(updater.prepare())
-            "verifyUpdate" -> {
-                val version = call.argument<String>("version")!!
-                val digest = call.argument<String>("digest")!!
-                background(result) {
-                    updater.verify(version, digest)
-                    true
-                }
-            }
-            "installUpdate" -> {
+            "installUpdate" -> updater.install(
+                call.argument<String>("package")!!,
+                call.argument<String>("version")!!,
+                call.argument<Number>("code")?.toLong(),
+                call.argument<String>("digest")!!,
+                result
+            )
+            "allowUpdates" -> {
                 check(pendingInstall == null) { "설치 권한을 확인 중이에요." }
                 if (packageManager.canRequestPackageInstalls()) {
-                    launchUpdate(result)
+                    result.success(true)
                 } else {
                     val settings = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
                     @Suppress("DEPRECATION")
@@ -388,17 +387,14 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun launchUpdate(result: MethodChannel.Result) {
-        try {
-            if (!packageManager.canRequestPackageInstalls()) {
-                result.error("permission", "MV Tool의 ‘이 출처 허용’을 켜야 설치할 수 있어요.", null)
-                return
-            }
-            startActivity(updater.intent())
-            result.success(null)
-        } catch (e: Exception) {
-            result.error("install", e.message ?: "설치 화면을 열지 못했어요.", null)
-        }
+    override fun onResume() {
+        super.onResume()
+        updater.setResumed(true)
+    }
+
+    override fun onPause() {
+        updater.setResumed(false)
+        super.onPause()
     }
 
     @Deprecated("Deprecated in Java")
@@ -408,7 +404,7 @@ class MainActivity : FlutterActivity() {
         if (requestCode == INSTALL_PERMISSION) {
             val install = pendingInstall ?: return
             pendingInstall = null
-            launchUpdate(install)
+            install.success(packageManager.canRequestPackageInstalls())
             return
         }
         if (requestCode != PICK) return
@@ -552,6 +548,7 @@ class MainActivity : FlutterActivity() {
     override fun shouldDestroyEngineWithHost(): Boolean = !ExportService.owns(flutterEngine)
 
     override fun onDestroy() {
+        updater.dispose()
         ExportService.hostDestroyed(flutterEngine)
         preview?.release()
         player?.release()
