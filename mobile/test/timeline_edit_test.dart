@@ -119,6 +119,63 @@ void main() {
     expect(tester.getCenter(find.text('필터')).dx, lessThan(tester.getCenter(find.text('분할')).dx));
   });
 
+  testWidgets('hidden and unavailable tools leave no slots when a project changes', (tester) async {
+    final project = _fixture();
+    project['scenes'] = <Json>[];
+    final c = EditorController(_Recorder(), Directory.systemTemp, project);
+    addTearDown(c.dispose);
+    c.toolLayouts = {
+      'main': {
+        'visible': ['photos', 'sync', 'mainStyle', 'autoSync', 'order', 'sticker'],
+        'stored': ['layout', 'music', 'mainLyrics', 'text', 'look', 'transitions', 'frame', 'font'],
+      },
+    };
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SizedBox(
+      width: 360,
+      child: ListenableBuilder(listenable: c, builder: (context, _) => ToolBar(tools: Tools(c, () => context))),
+    ))));
+    for (final label in ['전체 싱크', '자동 맞춤', '배치', '순서', '전체 전환', '음악']) {
+      expect(find.text(label), findsNothing);
+    }
+    for (final label in ['사진', '자막 모양', '스티커']) {
+      expect(find.text(label).hitTestable(), findsOneWidget);
+    }
+    expect(find.descendant(of: find.byType(ToolBar), matching: find.byType(InkWell)), findsNWidgets(3));
+    c.project = _fixture();
+    c.deselect();
+    await tester.pump();
+    expect(find.text('전체 싱크'), findsOneWidget);
+    expect(find.text('자동 맞춤'), findsOneWidget);
+    expect(find.text('배치'), findsNothing);
+    expect(find.text('전체 전환'), findsNothing);
+    c.project = project;
+    c.deselect();
+    await tester.pump();
+    expect(find.text('전체 싱크'), findsNothing);
+    expect(find.text('스티커').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('five gap tools fit at 360dp and an unavailable entrance leaves no gap', (tester) async {
+    final project = _fixture();
+    project.scenes[1]['cells'] = <Json>[];
+    final c = EditorController(_Recorder(), Directory.systemTemp, project);
+    addTearDown(c.dispose);
+    const kept = [ToolCode.fill, ToolCode.split, ToolCode.layout, ToolCode.entrance, ToolCode.replace, ToolCode.gapDelete];
+    c.toolLayouts = {
+      'gap': ToolLayout(kept, ToolGroup.gap.defaults.where((code) => !kept.contains(code)).toList()).toJson(),
+    };
+    c.select(Sel.scene, scene: 1);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SizedBox(
+      width: 360,
+      child: Builder(builder: (context) => ToolBar(tools: Tools(c, () => context))),
+    ))));
+    expect(find.text('등장'), findsNothing);
+    for (final label in ['사진 넣기', '분할', '배치', '사진 교체', '빈 곳 없애기']) {
+      expect(find.text(label).hitTestable(), findsOneWidget);
+    }
+    expect(tester.state<ScrollableState>(find.byType(Scrollable)).position.maxScrollExtent, closeTo(0, .01));
+  });
+
   test('nearest exact SRT boundary wins, even when a cut was visited first', () {
     final p = _fixture();
     p.lyrics.add({'start_ms': 2117, 'end_ms': 3419});

@@ -848,15 +848,17 @@ class Tools {
           ToolItem(ToolCode.layout, sceneTemplate),
           ToolItem(ToolCode.entrance, c.openEntrances, enabled: scene != null && !empty),
           if (empty) ToolItem(ToolCode.replace, replacePhoto),
-          ToolItem(ToolCode.motion, motion),
-          ToolItem(ToolCode.fit, fitToggle),
-          ToolItem(ToolCode.rotate, rotate),
-          ToolItem(ToolCode.reset, resetFraming),
+          if (!empty) ...[
+            ToolItem(ToolCode.motion, motion),
+            ToolItem(ToolCode.fit, fitToggle),
+            ToolItem(ToolCode.rotate, rotate),
+            ToolItem(ToolCode.reset, resetFraming),
+          ],
           ToolItem(ToolCode.look, sceneLook),
           ToolItem(ToolCode.transition, sceneTransition, enabled: (c.scene ?? 0) > 0),
           ToolItem(ToolCode.duplicate, duplicate),
-          ToolItem(ToolCode.earlier, () => move(-1)),
-          ToolItem(ToolCode.later, () => move(1)),
+          ToolItem(ToolCode.earlier, () => move(-1), enabled: (c.scene ?? 0) > 0),
+          ToolItem(ToolCode.later, () => move(1), enabled: (c.scene ?? 0) < c.project.scenes.length - 1),
           if (empty) ToolItem(ToolCode.gapDelete, deleteScene),
           if (scene != null && !empty) ToolItem(ToolCode.pullOut, pullOut),
         ];
@@ -938,12 +940,10 @@ class ToolBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = tools.c;
     final group = tools.group;
-    // Keep the first six photo tools on a 360dp phone, including entrances.
-    // Allow 48dp for deselect and 8dp for list padding.
-    final itemWidth = group == ToolGroup.photo ? ((MediaQuery.sizeOf(context).width - 56) / 6).clamp(48.0, 66.0).toDouble() : 66.0;
-    final actions = {for (final item in tools.items()) item.code: item};
+    // Apply availability before layout so disabled actions occupy no space.
+    final actions = {for (final item in tools.items()) if (item.enabled) item.code: item};
     final layout = ToolLayout.read(group, c.toolLayouts);
-    final items = layout.visible.map((code) => actions[code]).whereType<ToolItem>();
+    final items = layout.visible.map((code) => actions[code]).whereType<ToolItem>().toList();
     if (items.isEmpty && c.sel == Sel.none) return const SizedBox.shrink();
     return Container(
       color: panel,
@@ -958,37 +958,40 @@ class ToolBar extends StatelessWidget {
                   onTap: c.deselect,
                   child: const SizedBox(width: 48, child: Icon(Icons.keyboard_arrow_down, size: 28)),
                 ),
-              Expanded(
-                child: ListView(
-                  key: ValueKey((group, c.selectedScene?['id'])),
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  children: [
-                    for (final it in items)
-                      InkWell(
-                        onTap: it.enabled ? it.onTap : null,
-                        borderRadius: BorderRadius.circular(8),
-                        child: SizedBox(
-                          width: itemWidth,
-                          child: Opacity(
-                            opacity: it.enabled ? 1 : 0.35,
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(it.icon, size: 24),
-                                const SizedBox(height: 5),
-                                FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: Text(it.label, style: const TextStyle(fontSize: 11), maxLines: 1, softWrap: false),
+              if (items.isNotEmpty)
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, bounds) {
+                      final width = ((bounds.maxWidth - 8) / items.length).clamp(48.0, 66.0).toDouble();
+                      return ListView(
+                        key: ValueKey((group, c.selectedScene?['id'])),
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        children: [
+                          for (final item in items)
+                            InkWell(
+                              onTap: item.onTap,
+                              borderRadius: BorderRadius.circular(8),
+                              child: SizedBox(
+                                width: width,
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(item.icon, size: 24),
+                                    const SizedBox(height: 5),
+                                    FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(item.label, style: const TextStyle(fontSize: 11), maxLines: 1, softWrap: false),
+                                    ),
+                                  ],
                                 ),
-                              ],
+                              ),
                             ),
-                          ),
-                        ),
-                      ),
-                  ],
+                        ],
+                      );
+                    },
+                  ),
                 ),
-              ),
             ],
           ),
         ),
