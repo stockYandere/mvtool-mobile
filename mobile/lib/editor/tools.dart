@@ -938,6 +938,9 @@ class ToolBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = tools.c;
     final group = tools.group;
+    // Keep the first six photo tools on a 360dp phone, including entrances.
+    // Allow 48dp for deselect and 8dp for list padding.
+    final itemWidth = group == ToolGroup.photo ? ((MediaQuery.sizeOf(context).width - 56) / 6).clamp(48.0, 66.0).toDouble() : 66.0;
     final actions = {for (final item in tools.items()) item.code: item};
     final layout = ToolLayout.read(group, c.toolLayouts);
     final items = layout.visible.map((code) => actions[code]).whereType<ToolItem>();
@@ -966,7 +969,7 @@ class ToolBar extends StatelessWidget {
                         onTap: it.enabled ? it.onTap : null,
                         borderRadius: BorderRadius.circular(8),
                         child: SizedBox(
-                          width: 66,
+                          width: itemWidth,
                           child: Opacity(
                             opacity: it.enabled ? 1 : 0.35,
                             child: Column(
@@ -974,7 +977,10 @@ class ToolBar extends StatelessWidget {
                               children: [
                                 Icon(it.icon, size: 24),
                                 const SizedBox(height: 5),
-                                Text(it.label, style: const TextStyle(fontSize: 11), maxLines: 1, overflow: TextOverflow.visible, softWrap: false),
+                                FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(it.label, style: const TextStyle(fontSize: 11), maxLines: 1, softWrap: false),
+                                ),
                               ],
                             ),
                           ),
