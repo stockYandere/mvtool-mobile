@@ -17,14 +17,14 @@ import 'lyrics_page.dart';
 import 'tool_layout.dart';
 
 class ToolItem {
-  const ToolItem(this.code, this.onTap, {this.enabled = true, String? label}) : _label = label;
+  const ToolItem(this.code, this.onTap, {this.enabled = true, this.customLabel});
   final ToolCode code;
-  final String? _label;
+  final String? customLabel;
   final VoidCallback onTap;
   final bool enabled;
 
   IconData get icon => code.icon;
-  String get label => _label ?? code.label;
+  String get label => customLabel ?? code.label;
 }
 
 /// Every editing action, shared by the tool bar and other widgets.
@@ -863,7 +863,7 @@ class Tools {
       case Sel.range:
         return [
           ToolItem(ToolCode.all, () => c.selectRange(0, c.project.scenes.length - 1)),
-          ToolItem(ToolCode.delete, rangeDelete, label: '삭제 ($_rangeCount)'),
+          ToolItem(ToolCode.delete, rangeDelete, customLabel: '삭제 ($_rangeCount)'),
           ToolItem(ToolCode.cancel, c.deselect),
           ToolItem(ToolCode.layout, rangeTemplate),
           ToolItem(ToolCode.order, () => openPhotoOrder(context, c, from: c.range?.$1, to: c.range?.$2)),
@@ -957,7 +957,7 @@ class ToolBar extends StatelessWidget {
                 ),
               Expanded(
                 child: ListView(
-                  key: ValueKey((group, c.sel == Sel.scene ? c.selectedScene?['id'] : null)),
+                  key: ValueKey((group, c.selectedScene?['id'])),
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                   children: [
