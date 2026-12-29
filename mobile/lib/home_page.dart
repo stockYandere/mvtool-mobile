@@ -171,7 +171,7 @@ class _HomePageState extends State<HomePage> {
       final data = await Native.takeFrames(id);
       if (data == null || !mounted) return;
       final transfer = data.cast<String, dynamic>();
-      final (dir, missing) = cues == null
+      final (dir, _) = cues == null
           ? await importDirection(_root!, transfer)
           : await importStoryboard(_root!, transfer, cues, subtitle: await EditorController.lastSubtitle());
       if (!mounted) return;
@@ -185,7 +185,6 @@ class _HomePageState extends State<HomePage> {
       if (!mounted) return;
       if (showing) ScaffoldMessenger.of(context).removeCurrentSnackBar();
       final ready = ModalRoute.of(context)?.isCurrent == true;
-      toast(context, '자동 배치 완료${cues == null ? '' : ' · 음악을 추가하세요'}${missing == 0 ? "" : " · 미생성 $missing장 빈칸 유지"}${ready ? "" : " · 내 프로젝트에서 편집본을 여세요"}');
       if (ready) unawaited(_open(dir));
     } catch (e) {
       if (mounted) {

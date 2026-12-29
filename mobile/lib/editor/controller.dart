@@ -117,7 +117,7 @@ class EditorController extends ChangeNotifier {
     if (p is Json) {
       final hadAudio = project.audioMedia()?['path'];
       // Removing the left-hand gap shifts the selected photo one slot.
-      if (op == 'absorb_gap' && selectedScene?['id'] == args['photo_id'] && reply['result'] is int) {
+      if ((op == 'absorb_gap' || op == 'trim_against_cue') && selectedScene?['id'] == args['photo_id'] && reply['result'] is int) {
         scene = reply['result'] as int;
       }
       project = p;
@@ -533,6 +533,13 @@ class EditorController extends ChangeNotifier {
     final empty = project.scenes.where(isEmptyScene).length;
     switch (sel) {
       case Sel.scene:
+        if (scene != null && selectedScene != null && project.lyrics.isNotEmpty) {
+          final edges = project.cueEdges;
+          if (edges.starts.contains(project.sceneStart(scene!)) && edges.ends.contains(project.sceneStart(scene! + 1))) {
+            return isEmptyScene(selectedScene!) ? 'SRT 시간 고정 · 사진 넣기로 채우세요' : 'SRT 시간 고정 · 구간 안에서 분할·교체 가능';
+          }
+          if (edges.starts.isNotEmpty) return isEmptyScene(selectedScene!) ? '빈칸을 눌러 사진 넣기 · 가사 시간 고정' : '흰 손잡이로 길이 조절 · 가사 시간 고정';
+        }
         return selectedScene != null && isEmptyScene(selectedScene!) ? '빈 곳 · [사진 넣기]로 채우거나 [빈 곳 없애기]' : '흰 손잡이로 길이 조절 · 빈칸 끝에서 더 밀면 제거';
       case Sel.range:
         return '전체 선택·삭제 또는 길게 누른 채 끌어 범위를 선택하세요';

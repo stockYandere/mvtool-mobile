@@ -1,5 +1,7 @@
 // Dark editor look and small shared dialogs.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 const accent = Color(0xFF7C5CFF);
@@ -23,10 +25,42 @@ ThemeData buildTheme() {
   );
 }
 
+// Keep errors and requested results readable without intercepting tool taps.
+OverlayEntry? _notice;
+Timer? _expiry;
+
 void toast(BuildContext context, String text) {
-  ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 3)));
+  if (!context.mounted) return;
+  _expiry?.cancel();
+  _notice?.remove();
+  final entry = OverlayEntry(
+    builder: (_) => Positioned(
+      top: 0,
+      left: 16,
+      right: 16,
+      child: IgnorePointer(
+        child: SafeArea(
+          bottom: false,
+          child: Center(
+            child: Material(
+              color: const Color(0xF02B2D35),
+              borderRadius: BorderRadius.circular(8),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                child: Text(text, style: const TextStyle(color: Colors.white, fontSize: 13)),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  Overlay.of(context, rootOverlay: true).insert(entry);
+  _notice = entry;
+  _expiry = Timer(const Duration(seconds: 3), () {
+    entry.remove();
+    _notice = null;
+  });
 }
 
 Future<String?> askText(BuildContext context, String title, [String initial = '', bool multiline = false]) {

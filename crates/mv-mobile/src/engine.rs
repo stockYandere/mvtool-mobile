@@ -145,11 +145,59 @@ impl Engine {
         }
     }
 
+    // Guard local edits that can change the duration of the whole track.
+    // Explicit whole-track sync and subtitle edits have their own semantics.
+    fn check_cue_positions(before: &Project, after: &Project) -> Result<(), String> {
+        use std::collections::HashMap;
+        let edges = before.cue_edges();
+        if edges.is_empty() {
+            return Ok(());
+        }
+        let mut at = 0;
+        let mut positions = HashMap::new();
+        for s in &after.scenes {
+            positions.insert(s.id, (at, at + s.duration_ms));
+            at += s.duration_ms;
+        }
+        let mut at = 0;
+        for s in &before.scenes {
+            let end = at + s.duration_ms;
+            if (edges.contains(&at) && before.lyrics.iter().any(|l| l.start_ms == at) && positions.get(&s.id).map(|p| p.0) != Some(at))
+                || (edges.contains(&end) && before.lyrics.iter().any(|l| l.end_ms == end) && positions.get(&s.id).map(|p| p.1) != Some(end))
+            {
+                return Err("가사 사진이 밀려요. 빈칸에 넣거나 기존 사진을 분할해 주세요".into());
+            }
+            at = end;
+        }
+        Ok(())
+    }
+
     fn edit(&self, cmd: &Value, f: impl FnOnce(&mut Project) -> Reply) -> Reply {
         let mut st = self.state.lock().unwrap();
         let before = (*st.project).clone();
         let mut project = before.clone();
         let result = f(&mut project)?;
+        if !before.lyrics.is_empty()
+            && matches!(
+                cmd["op"].as_str(),
+                Some(
+                    "add_images"
+                        | "tray_insert"
+                        | "tray_fill"
+                        | "fill_cells"
+                        | "fill_from_next"
+                        | "remove_scenes"
+                        | "move_scene"
+                        | "duplicate"
+                        | "set_duration"
+                        | "set_scene"
+                        | "set_scenes"
+                        | "regroup_range"
+                )
+            )
+        {
+            Self::check_cue_positions(&before, &project)?;
+        }
         project.sync_photo_tray(&before);
         let changed = project != before;
         if changed {
@@ -315,7 +363,7 @@ impl Engine {
                 self.edit(cmd, |p| {
                     let at = opt::<usize>(cmd, "at").unwrap_or(p.scenes.len()).min(p.scenes.len());
                     let ids: Vec<_> = paths.iter().map(|path| p.add_media(&file_name(path), path, MediaKind::Image, None)).collect();
-                    let range = p.insert_images(at, &ids, template);
+                    let range = p.insert_at_cut(at, &ids, template)?;
                     Ok(json!([range.start, range.end]))
                 })
             }
@@ -399,6 +447,14 @@ impl Engine {
                     Ok(Value::Null)
                 })
             }
+            "repair_cue" => {
+                let (photo, line) = (arg(cmd, "photo_id")?, arg(cmd, "line")?);
+                self.edit(cmd, |p| Ok(json!(p.repair_cue(photo, line)?)))
+            }
+            "trim_against_cue" => {
+                let (photo, left, edge, t) = (arg(cmd, "photo_id")?, arg(cmd, "left")?, arg(cmd, "edge")?, arg(cmd, "t")?);
+                self.edit(cmd, |p| Ok(json!(p.trim_against_cue(photo, left, edge, t))))
+            }
             "move_cut" => {
                 let (cut, t): (usize, u64) = (arg(cmd, "cut")?, arg(cmd, "t")?);
                 self.edit(cmd, |p| Ok(json!(p.move_cut(cut, t))))
@@ -412,7 +468,7 @@ impl Engine {
                 let paths: Vec<String> = arg(cmd, "paths")?;
                 self.edit(cmd, |p| {
                     let ids: Vec<_> = paths.iter().map(|path| p.add_media(&file_name(path), path, MediaKind::Image, None)).collect();
-                    let r = p.fill_gap(index, &ids);
+                    let r = p.fill_slot(index, &ids)?;
                     Ok(json!([r.start, r.end]))
                 })
             }
@@ -456,7 +512,7 @@ impl Engine {
                         return Err("사진을 찾을 수 없습니다".into());
                     }
                     let at = at.min(p.scenes.len());
-                    Ok(json!(p.insert_images(at, &ids, Template::Single).start))
+                    Ok(json!(p.insert_at_cut(at, &ids, Template::Single)?.start))
                 })
             }
             "tray_fill" => {
@@ -469,6 +525,9 @@ impl Engine {
                         return Err("사진을 찾을 수 없습니다".into());
                     }
                     let scene = p.scenes.get(index).ok_or("no scene")?;
+                    if !p.lyrics.is_empty() && first == 0 && scene.is_empty() && scene.cell_count() == 1 && ids.len() > 1 {
+                        return Ok(json!(p.fill_slot(index, &ids)?.len() - 1));
+                    }
                     let (template, duration) = (scene.template, scene.duration_ms);
                     let count = scene.cell_count();
                     let empty = |k: usize| scene.cells.get(k).is_none_or(|c| c.media.is_none());
@@ -1188,7 +1247,7 @@ mod tests {
     }
 
     #[test]
-    fn drag_through_a_gap_on_either_side_is_one_edit_and_keeps_original_srt() {
+    fn srt_edges_reject_drag_and_gap_absorption_from_either_side() {
         for (side, width) in [(0, 200), (2, 200), (0, 50), (2, 50), (2, 1000)] {
             let e = Engine::default();
             run(&e, json!({"op":"new","width":90,"height":160}));
@@ -1208,21 +1267,101 @@ mod tests {
             run(&e, json!({"op":"checkpoint"}));
             let (cut, t) = if side == 0 { (1, next) } else { (2, 3600) };
             run(&e, json!({"op":"move_cut","cut":cut,"t":t,"history":false}));
-            assert_eq!(e.project().scenes[1].duration_ms, width.min(100));
-            assert_eq!(e.project().total_ms(), 7500);
-            assert_eq!(run(&e, cmd.clone())["result"], side / 2);
-            let after = e.project();
-            assert_eq!(after.scenes.len(), 2);
-            assert_eq!(after.scenes[side / 2].id, photo);
-            assert_eq!(after.scene_start_ms(1), if side == 0 { next } else { 3600 });
-            assert_eq!(after.total_ms(), 7500);
-            assert_eq!(after.lyrics, before.lyrics);
             assert!(run(&e, cmd).get("project").is_none());
+            assert_eq!(e.project(), before);
+        }
+    }
+
+    fn instrumental_project() -> Engine {
+        let e = Engine::default();
+        run(&e, json!({"op":"new","width":90,"height":160}));
+        run(
+            &e,
+            json!({"op":"set_lyrics","lyrics":[
+                {"start_ms":1013,"end_ms":3001,"text":"a"},
+                {"start_ms":5107,"end_ms":7059,"text":"b"},
+                {"start_ms":7059,"end_ms":9020,"text":"c"}
+            ]}),
+        );
+        run(&e, json!({"op":"place_lyric_photos","first":0,"last":2,"paths":["a.jpg","b.jpg","c.jpg"]}));
+        e
+    }
+
+    #[test]
+    fn instrumental_trims_create_only_local_gaps_and_undo_together() {
+        for left in [true, false] {
+            let e = instrumental_project();
+            run(&e, json!({"op":"fill_gap","scene":2,"paths":["bridge.jpg"]}));
+            let before = e.project();
+            let id = before.scenes[2].id;
+            let edge = if left { 3001 } else { 5107 };
+            run(&e, json!({"op":"checkpoint"}));
+            for delta in [310, 950, 0, 180] {
+                let t = if left { edge + delta } else { edge - delta };
+                let r = run(&e, json!({"op":"trim_against_cue","left":left,"photo_id":id,"edge":edge,"t":t,"history":false}));
+                let p = e.project();
+                assert_eq!(p.scenes[r["result"].as_u64().unwrap() as usize].id, id);
+                assert_eq!(p.scene_start_ms(p.scenes.len() - 2), 5107);
+                assert_eq!(p.scenes[1], before.scenes[1]);
+                assert_eq!(p.scenes.last(), before.scenes.last());
+                assert_eq!(p.total_ms(), 9020);
+                assert_eq!(p.scenes.len(), if delta == 0 { 5 } else { 6 });
+            }
+            let after = e.project();
             run(&e, json!({"op":"undo"}));
             assert_eq!(e.project(), before);
             run(&e, json!({"op":"redo"}));
             assert_eq!(e.project(), after);
+            let gap = after.scenes[if left { 2 } else { 3 }].id;
+            run(&e, json!({"op":"absorb_gap","photo_id":id,"gap_id":gap}));
+            assert_eq!(e.project().scenes, before.scenes);
         }
+    }
+
+    #[test]
+    fn tray_insert_general_add_and_delete_never_ripple_into_cues() {
+        let e = instrumental_project();
+        run(&e, json!({"op":"add_images","paths":["intro.jpg"],"at":1}));
+        run(&e, json!({"op":"tray_add","paths":["i.jpg","j.jpg"]}));
+        let ids = e.project().photo_tray.clone().unwrap();
+        run(&e, json!({"op":"tray_insert","at":2,"media":ids}));
+        run(&e, json!({"op":"move_cut","cut":3,"t":4971}));
+        let p = e.project();
+        assert_eq!(p.scene_start_ms(1), 1013);
+        assert_eq!(p.scene_start_ms(3), 4971);
+        assert_eq!(p.scene_start_ms(4), 5107);
+        assert_eq!(p.total_ms(), 9020);
+        for cmd in [
+            json!({"op":"remove_scenes","indices":[2]}),
+            json!({"op":"add_images","paths":["oops.jpg"],"at":3}),
+            json!({"op":"set_duration","index":0,"ms":3000}),
+            json!({"op":"duplicate","index":1}),
+        ] {
+            assert!(e.call(&cmd).get("error").is_some());
+            assert_eq!(e.project(), p);
+        }
+        run(&e, json!({"op":"split","t":5950}));
+        run(&e, json!({"op":"move_cut","cut":5,"t":6300}));
+        assert_eq!(e.project().scene_start_ms(5), 6300);
+        run(&e, json!({"op":"move_cut","cut":4,"t":4900}));
+        assert_eq!(e.project().scene_start_ms(4), 5107);
+    }
+
+    #[test]
+    fn repairing_an_old_shift_preserves_the_prefix_and_restores_the_suffix() {
+        let e = instrumental_project();
+        let p = e.project();
+        let mut old = (*p).clone();
+        old.scenes[2].duration_ms += 570;
+        e.state.lock().unwrap().project = Arc::new(old.clone());
+        let cmd = json!({"op":"repair_cue","photo_id":old.scenes[3].id,"line":1});
+        run(&e, cmd);
+        assert_eq!(e.project(), p);
+        run(&e, json!({"op":"undo"}));
+        assert_eq!(*e.project(), old);
+        let wrong = json!({"op":"repair_cue","photo_id":old.scenes[3].id,"line":0});
+        assert!(e.call(&wrong).get("error").is_some());
+        assert_eq!(*e.project(), old);
     }
 
     #[test]

@@ -46,6 +46,7 @@ class Tools {
     final p = c.project;
     final i = p.sceneAt(c.playhead.value);
     if (i == null) return 0;
+    if (p.lyrics.isNotEmpty && isEmptyScene(p.scenes[i])) return i;
     final mid = p.sceneStart(i) + (p.scenes[i]['duration_ms'] as int) / 2;
     return c.playhead.value >= mid ? i + 1 : i;
   }
@@ -59,7 +60,7 @@ class Tools {
           title: const Text('사진 넣기'),
           children: [
             SimpleDialogOption(onPressed: () => Navigator.pop(ctx, true), child: const Text('SRT 번호 지정 · 가사 사진')),
-            SimpleDialogOption(onPressed: () => Navigator.pop(ctx, false), child: const Text('일반 추가 · 재생 위치에 삽입')),
+            SimpleDialogOption(onPressed: () => Navigator.pop(ctx, false), child: const Text('일반 추가 · 전주·간주·후주 빈칸 우선')),
             const Padding(padding: EdgeInsets.all(16), child: Text('전주·간주·후주는 타임라인의 빈 곳(＋)을 눌러 넣으세요. 가사 시간은 밀리지 않습니다.')),
           ],
         ),
@@ -75,7 +76,6 @@ class Tools {
     if (r is List) {
       c.select(Sel.none);
       c.seek(c.project.sceneStart(r[0] as int));
-      if (context.mounted) toast(context, '사진 ${picked.length}장을 넣었습니다');
     }
   }
 
@@ -151,7 +151,6 @@ class Tools {
     if (r is int) {
       c.deselect();
       c.seek(c.project.lyrics[range.$1]['start_ms'] as int);
-      if (context.mounted) toast(context, 'SRT ${range.$1 + 1}~${range.$2 + 1}번에 $r장을 넣었습니다. 빈 곳(＋)에 전주·간주 사진을 넣으세요');
     }
   }
 
@@ -182,7 +181,6 @@ class Tools {
     await _run('tray_add', {
       'paths': [for (final p in picked) p.path],
     });
-    if (context.mounted) toast(context, '사진 ${picked.length}장을 사진 줄에 넣었습니다. 위로 끌어 칸에 넣으세요');
   }
 
   /// Photos into a scene's cells: the tapped [cell] first, then the empty ones;
@@ -196,13 +194,12 @@ class Tools {
   Future<void> _pickCells(int scene, int cell, {int? maxCount}) async {
     final picked = await pickPhotos(context, title: '칸에 넣을 사진', maxCount: maxCount);
     if (picked.isEmpty) return;
-    final added = await _run('fill_cells', {
+    await _run('fill_cells', {
       'scene': scene,
       'cell': cell,
       'paths': [for (final p in picked) p.path],
     });
     c.select(Sel.scene, scene: scene, cell: cell);
-    if (added is int && added > 0 && context.mounted) toast(context, '남은 사진은 바로 뒤에 새 장면 $added개로 넣었습니다');
   }
 
   Future<void> addMusic() async {
@@ -211,9 +208,7 @@ class Tools {
     if (f == null) return;
     c.setBusy('음악 분석 중');
     try {
-      final r = await c.run('set_audio', {'path': f.path, 'name': f.name});
-      final bpm = (r as Json?)?['bpm'];
-      if (context.mounted) toast(context, bpm == null ? '음악을 넣었습니다' : '음악을 넣었습니다 · 박자 ${(bpm as num).round()} BPM');
+      await c.run('set_audio', {'path': f.path, 'name': f.name});
       c.select(Sel.audio);
     } on EngineError catch (e) {
       _error(e.message);
@@ -352,18 +347,7 @@ class Tools {
       if (context.mounted) toast(context, '장면 시작이나 끝에서는 나눌 수 없습니다');
       return;
     }
-    // The new right-hand piece usually wants a different photo: offer it right away.
     c.select(Sel.scene, scene: r, cell: 0);
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: const Text('나눈 뒷부분을 선택했습니다'),
-          duration: const Duration(seconds: 5),
-          action: SnackBarAction(label: '사진 바꾸기', onPressed: () => fillCells(r, 0)),
-        ),
-      );
   }
 
   /// Takes the photo out and leaves an empty slot, so later timing stays; an
@@ -375,7 +359,6 @@ class Tools {
     await _run('clear_scenes', {
       'indices': [i],
     });
-    if (context.mounted) toast(context, '사진을 빼고 그 자리는 빈 곳으로 남겼습니다. 뒤 시간은 그대로예요');
   }
 
   /// Removes the scene and moves everything after it up.
@@ -399,9 +382,59 @@ class Tools {
     if (i == null) return;
     final to = (i + by).clamp(0, c.project.scenes.length - 1);
     if (to == i) return;
+    final id = c.project.scenes[i]['id'];
     await _run('move_scene', {'from': i, 'to': to});
+    if (c.project.scenes[to]['id'] != id) return;
     c.select(Sel.scene, scene: to);
     c.seek(c.project.sceneStart(to));
+  }
+
+  Future<void> repairCue() async {
+    final i = _scene;
+    final lines = c.project.lyrics;
+    if (i == null || lines.isEmpty) return;
+    c.pause();
+    final id = c.project.scenes[i]['id'];
+    final time = c.project.sceneStart(i);
+    final nearest = lines.indexWhere((line) => (line['end_ms'] as int) > time);
+    final scroll = ScrollController(initialScrollOffset: ((nearest < 0 ? lines.length - 1 : nearest) - 2).clamp(0, lines.length) * 56.0);
+    final route = DialogRoute<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('이 사진의 원래 SRT 번호'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Text('선택한 가사 시간에 맞춰요. 바로 앞 빈칸이나 사진 끝을 조절하고, 다음 고정 가사 전까지 뒤 장면을 함께 옮겨요. 실행 취소할 수 있어요.',
+              style: TextStyle(fontSize: 13)),
+            const SizedBox(height: 8),
+            Flexible(child: ListView.builder(
+              controller: scroll,
+              shrinkWrap: true,
+              itemCount: lines.length,
+              itemExtent: 56,
+              itemBuilder: (_, k) => ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text('${k + 1}  ${lines[k]['text']}', maxLines: 1, overflow: TextOverflow.ellipsis),
+                subtitle: Text('${formatTime(lines[k]['start_ms'] as int, tenths: true)} – ${formatTime(lines[k]['end_ms'] as int, tenths: true)}'),
+                onTap: () => Navigator.pop(ctx, k),
+              ),
+            )),
+          ]),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('취소'))],
+      ),
+    );
+    final line = await Navigator.of(context).push(route);
+    await route.completed;
+    scroll.dispose();
+    if (line == null || !context.mounted) return;
+    final result = await _run('repair_cue', {'photo_id': id, 'line': line});
+    if (result is int) {
+      c.select(Sel.scene, scene: result);
+      c.seek(c.project.sceneStart(result));
+    }
   }
 
   /// Length taken from (or given to) the next scene, so later scenes keep their time.
@@ -411,17 +444,25 @@ class Tools {
     final p = c.project;
     final ms = p.scenes[i]['duration_ms'] as int;
     final start = p.sceneStart(i);
-    final room = i + 1 < p.scenes.length ? ms + (p.scenes[i + 1]['duration_ms'] as int) - 100 : 30000;
+    final edges = p.cueEdges;
+    if (edges.ends.contains(start + ms)) return;
+    final beside = edges.starts.contains(start + ms);
+    final room = beside ? ms : i + 1 < p.scenes.length ? ms + (p.scenes[i + 1]['duration_ms'] as int) - 100 : 30000;
     if (room < 100) {
       _error('두 장면의 합이 0.2초보다 짧아 길이를 나눌 수 없어요');
       return;
     }
     await c.checkpoint();
     if (!context.mounted) return;
-    await showSliderSheet(context, i + 1 < p.scenes.length ? '길이 (다음 장면과 나눔)' : '길이', ms / 1000, 0.1, room / 1000, (v) => '${v.toStringAsFixed(1)}초', (
+    await showSliderSheet(context, beside ? '길이 (남는 시간은 빈칸)' : i + 1 < p.scenes.length ? '길이 (다음 장면과 나눔)' : '길이', ms / 1000, 0.1, room / 1000, (v) => '${v.toStringAsFixed(1)}초', (
       v,
     ) async {
-      await _run('move_cut', {'cut': i + 1, 't': start + (v * 1000).round(), 'history': false});
+      final t = start + (v * 1000).round();
+      if (beside) {
+        await _run('trim_against_cue', {'photo_id': p.scenes[i]['id'], 'left': false, 'edge': start + ms, 't': t, 'history': false});
+      } else {
+        await _run('move_cut', {'cut': i + 1, 't': t, 'history': false});
+      }
     }, chips: <double>[1, 1.5, 2, 3, 4, 5].where((x) => x * 1000 <= room).toList());
   }
 
@@ -580,7 +621,6 @@ class Tools {
     final res = await _run('regroup_range', {'start': r.$1, 'end': r.$2, 'template': t});
     if (res is List && (res[1] as int) > (res[0] as int)) {
       c.selectRange(res[0] as int, (res[1] as int) - 1);
-      if (context.mounted) toast(context, '선택한 구간만 ${templates[t]}(으)로 바꿨습니다. 길이는 그대로입니다');
     }
   }
 
@@ -641,7 +681,6 @@ class Tools {
       'indices': [for (var i = r.$1; i <= r.$2; i++) i],
     });
     c.deselect();
-    if (context.mounted) toast(context, '사진을 빼고 빈 곳으로 남겼습니다. 뒤 시간은 그대로예요');
   }
 
   Future<void> rangePullOut() async {
@@ -709,7 +748,6 @@ class Tools {
     }
     c.audioPart = c.project.audioSourceAt(c.playhead.value)?.$1 ?? 0;
     c.select(Sel.audio);
-    if (context.mounted) toast(context, '음악을 나눴습니다. 필요 없는 부분을 눌러 [구간 삭제]하세요');
   }
 
   /// Removes the selected music part; the rest closes up, photos and lyrics stay put.
@@ -717,7 +755,6 @@ class Tools {
     final r = await _run('audio_remove_part', {'index': c.audioPart});
     if (r == true) {
       c.audioPart = 0;
-      if (context.mounted) toast(context, '그 부분을 잘라내고 나머지 음악을 이어 붙였습니다');
     }
   }
 
@@ -839,6 +876,11 @@ class Tools {
   };
 
   List<ToolItem> items() {
+    final edges = c.project.cueEdges;
+    final index = c.range?.$1 ?? c.scene ?? 0;
+    final start = c.project.sceneStart(index);
+    final end = c.project.sceneStart(index + 1);
+    final beforeCue = edges.ends.any((t) => t > start);
     switch (c.sel) {
       case Sel.scene:
         final scene = c.selectedScene;
@@ -848,14 +890,14 @@ class Tools {
             ToolItem(ToolCode.fill, () => fillGap(c.scene!, c.cell ?? 0)),
             ToolItem(ToolCode.split, split),
             ToolItem(ToolCode.layout, sceneTemplate),
-            ToolItem(ToolCode.gapDelete, deleteScene),
+            ToolItem(ToolCode.gapDelete, deleteScene, enabled: !beforeCue),
           ];
         }
         return [
           ToolItem(ToolCode.replace, replacePhoto),
           ToolItem(ToolCode.delete, deleteScene),
           ToolItem(ToolCode.split, split),
-          ToolItem(ToolCode.duration, duration),
+          ToolItem(ToolCode.duration, duration, enabled: !edges.ends.contains(end)),
           ToolItem(ToolCode.layout, sceneTemplate),
           ToolItem(ToolCode.entrance, c.openEntrances),
           ToolItem(ToolCode.motion, motion),
@@ -864,10 +906,11 @@ class Tools {
           ToolItem(ToolCode.reset, resetFraming),
           ToolItem(ToolCode.look, sceneLook),
           ToolItem(ToolCode.transition, sceneTransition, enabled: (c.scene ?? 0) > 0),
-          ToolItem(ToolCode.duplicate, duplicate),
+          ToolItem(ToolCode.duplicate, duplicate, enabled: !edges.ends.any((t) => t > end)),
           ToolItem(ToolCode.earlier, () => move(-1), enabled: (c.scene ?? 0) > 0),
           ToolItem(ToolCode.later, () => move(1), enabled: (c.scene ?? 0) < c.project.scenes.length - 1),
-          ToolItem(ToolCode.pullOut, pullOut),
+          ToolItem(ToolCode.pullOut, pullOut, enabled: !beforeCue),
+          ToolItem(ToolCode.repairCue, repairCue, enabled: c.project.lyrics.isNotEmpty),
         ];
       case Sel.range:
         return [
@@ -876,12 +919,12 @@ class Tools {
           ToolItem(ToolCode.cancel, c.deselect),
           ToolItem(ToolCode.layout, rangeTemplate),
           ToolItem(ToolCode.order, () => openPhotoOrder(context, c, from: c.range?.$1, to: c.range?.$2)),
-          ToolItem(ToolCode.duration, rangeDuration),
+          ToolItem(ToolCode.duration, rangeDuration, enabled: !beforeCue),
           ToolItem(ToolCode.motion, rangeMotion),
           ToolItem(ToolCode.rangeTransition, rangeTransition, enabled: (c.range?.$2 ?? 0) > 0),
           ToolItem(ToolCode.look, rangeLook),
           ToolItem(ToolCode.clearEffects, rangeClean),
-          ToolItem(ToolCode.pullOut, rangePullOut),
+          ToolItem(ToolCode.pullOut, rangePullOut, enabled: !beforeCue),
         ];
       case Sel.audio:
         return [

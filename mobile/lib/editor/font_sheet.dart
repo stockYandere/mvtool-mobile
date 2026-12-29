@@ -74,7 +74,6 @@ class _FontSheetState extends State<_FontSheet> {
       toast(context, '한글이 들어 있는 글꼴 파일(.ttf, .otf)이 아닙니다');
       return;
     }
-    toast(context, '"$name" 글꼴을 추가했습니다');
     _load();
   }
 

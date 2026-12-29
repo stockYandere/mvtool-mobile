@@ -85,7 +85,6 @@ class _PhotoOrderPageState extends State<PhotoOrderPage> {
       return;
     }
     if (!mounted) return;
-    toast(context, '사진 순서를 바꿨습니다. 시간은 그대로예요');
     Navigator.pop(context);
   }
 

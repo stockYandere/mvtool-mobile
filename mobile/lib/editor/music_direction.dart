@@ -112,8 +112,7 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
     try {
       await c.save();
       final data = await exportDirection(c.dir, c.project, plan, c.name);
-      final path = await Native.direction(jsonEncode(data), save: save);
-      if (mounted && path != null) toast(context, '연출과 가사 저장 · $path');
+      await Native.direction(jsonEncode(data), save: save);
     } catch (e) {
       if (mounted) toast(context, e is PlatformException ? (e.message ?? '전송 실패') : '연출 전송 실패 · $e');
     } finally {

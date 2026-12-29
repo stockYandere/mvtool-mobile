@@ -9,6 +9,7 @@ enum ToolCode {
   delete(Icons.delete_outline, '삭제'),
   split(Icons.content_cut, '분할'),
   duration(Icons.timer_outlined, '길이'),
+  repairCue(Icons.sync, 'SRT 복구'),
   layout(Icons.dashboard_outlined, '배치'),
   entrance(Icons.slow_motion_video, '등장'),
   motion(Icons.open_with, '움직임'),
@@ -81,6 +82,7 @@ enum ToolGroup {
     ToolCode.earlier,
     ToolCode.later,
     ToolCode.pullOut,
+    ToolCode.repairCue,
   ]),
   gap('빈칸', [
     ToolCode.fill,

@@ -58,5 +58,4 @@ Future<void> adjustSync(BuildContext context, EditorController c) async {
   });
   if (applied == null || !context.mounted) return;
   c.deselect();
-  toast(context, '사진과 자막을 ${delta.abs() / 1000}초 ${delta < 0 ? '당겼어요' : '늦췄어요'}');
 }

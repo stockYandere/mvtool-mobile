@@ -36,7 +36,7 @@ class _Recorder implements Engine {
   @override
   Future<Json> call(String op, [Map<String, Object?> args = const {}]) async {
     calls.add((op, copyJson(args)));
-    return {'result': null};
+    return {'result': op == 'split' ? 1 : null};
   }
 
   @override
@@ -333,6 +333,69 @@ void main() {
     await tester.pumpAndSettle();
     expect(engine.calls.map((e) => e.$1), ['set_scene', 'set_scenes', 'set_all_transitions']);
   });
+
+  testWidgets('split selects the second half with no completion bar and restoration targets an explicit line', (tester) async {
+    final engine = _Recorder();
+    final p = _fixture();
+    p.lyrics.addAll([
+      {'start_ms': 0, 'end_ms': 2000, 'text': 'first'},
+      {'start_ms': 2300, 'end_ms': 4000, 'text': 'second'},
+    ]);
+    final c = EditorController(engine, Directory.systemTemp, p);
+    addTearDown(c.dispose);
+    c.select(Sel.scene, scene: 0);
+    late Tools tools;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(builder: (context) {
+      tools = Tools(c, () => context);
+      return ToolBar(tools: tools);
+    }))));
+    expect(tools.items().singleWhere((t) => t.code == ToolCode.duration).enabled, isFalse);
+    await tester.tap(find.text('분할'));
+    await tester.pumpAndSettle();
+    expect(c.scene, 1);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(find.text('사진 교체').hitTestable(), findsOneWidget);
+    tools.repairCue();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('2  second'));
+    await tester.pumpAndSettle();
+    expect(engine.calls.last.$1, 'repair_cue');
+    expect(engine.calls.last.$2, {'photo_id': 2, 'line': 1});
+  });
+
+  for (final left in [false, true]) {
+    testWidgets('a cue edge stays fixed and the adjacent instrumental can retract (left=$left)', (tester) async {
+      final engine = _Recorder();
+      final p = _fixture();
+      p.lyrics.addAll([
+        {'start_ms': 0, 'end_ms': 2000, 'text': 'a'},
+        {'start_ms': 4000, 'end_ms': 6000, 'text': 'b'},
+      ]);
+      final c = EditorController(engine, Directory.systemTemp, p);
+      addTearDown(c.dispose);
+      c.select(Sel.scene, scene: left ? 0 : 2);
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: Timeline(c: c, onAddPhotos: () {}, onFillGap: (_) {}))));
+      final mid = tester.getSize(find.byType(Timeline)).width / 2;
+      Future<void> drag(double x) async {
+        final finger = await tester.startGesture(Offset(mid + x, 50));
+        for (var k = 0; k < 2; k++) {
+          await finger.moveBy(Offset(left ? 28 : -28, 0));
+          await tester.pump();
+        }
+        await finger.up();
+        await tester.pump();
+      }
+      await drag(left ? 92 : 208);
+      expect(engine.calls, isEmpty);
+      c.select(Sel.scene, scene: 1);
+      await tester.pump();
+      await drag(left ? 108 : 192);
+      expect(engine.calls.last.$1, 'trim_against_cue');
+      expect(engine.calls.last.$2['edge'], left ? 2000 : 4000);
+      expect(engine.calls.last.$2['photo_id'], 2);
+      expect(engine.calls.last.$2['left'], left);
+    });
+  }
 
   for (final left in [false, true]) {
     testWidgets('hold then push across an empty slot on the ${left ? 'left' : 'right'} without lifting', (tester) async {

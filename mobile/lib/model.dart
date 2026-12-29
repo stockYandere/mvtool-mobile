@@ -136,6 +136,26 @@ extension ProjectJson on Json {
 
   int get totalMs => scenes.fold(0, (a, s) => a + (s['duration_ms'] as int));
 
+  // Older saves have no cue ID. A cue is fixed when both cuts still exist,
+  // including a line split into multiple photos.
+  ({Set<int> starts, Set<int> ends}) get cueEdges {
+    final starts = <int>{};
+    final ends = <int>{};
+    if (lyrics.isNotEmpty) {
+      var t = 0;
+      final cuts = {0, for (final s in scenes) (t += s['duration_ms'] as int)};
+      for (final l in lyrics) {
+        final a = l['start_ms'] as int;
+        final b = l['end_ms'] as int;
+        if (cuts.contains(a) && cuts.contains(b)) {
+          starts.add(a);
+          ends.add(b);
+        }
+      }
+    }
+    return (starts: starts, ends: ends);
+  }
+
   int sceneStart(int index) {
     var t = 0;
     for (var i = 0; i < index && i < scenes.length; i++) {

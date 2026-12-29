@@ -38,12 +38,167 @@ impl Project {
         }
     }
 
+    /// Infer anchors from exact boundaries, including old projects and cues
+    /// split into multiple shots. A lone snap to an unrelated line isn't a lock.
+    pub fn cue_edges(&self) -> std::collections::HashSet<u64> {
+        use std::collections::HashSet;
+        if self.lyrics.is_empty() {
+            return HashSet::new();
+        }
+        let mut at = 0;
+        let mut cuts = HashSet::from([0]);
+        for scene in &self.scenes {
+            at += scene.duration_ms;
+            cuts.insert(at);
+        }
+        self.lyrics.iter().filter(|l| cuts.contains(&l.start_ms) && cuts.contains(&l.end_ms)).flat_map(|l| [l.start_ms, l.end_ms]).collect()
+    }
+
+    /// A shot touching a cue from outside can retract into its own interval.
+    /// Repeated drag updates keep addressing the same photo, even after a
+    /// left-hand spacer changes its index. Reversing to the edge removes it.
+    pub fn trim_against_cue(&mut self, id: SceneId, left: bool, edge: u64, t: u64) -> Option<usize> {
+        let i = self.scenes.iter().position(|s| s.id == id && !s.is_empty())?;
+        let start = self.scene_start_ms(i);
+        let end = start + self.scenes[i].duration_ms;
+        if !self.cue_edges().contains(&edge) || self.lyrics.iter().any(|l| if left { l.start_ms == edge } else { l.end_ms == edge }) {
+            return None;
+        }
+        let (width, requested, insert, existing) = if left {
+            (end.checked_sub(edge)?, t.saturating_sub(edge), i, edge != start)
+        } else {
+            (edge.checked_sub(start)?, edge.saturating_sub(t), i + 1, edge != end)
+        };
+        let old_gap = width.checked_sub(self.scenes[i].duration_ms)?;
+        let gap = if left { i.saturating_sub(1) } else { i + 1 };
+        if existing && !self.scenes.get(gap).is_some_and(|s| s.is_empty() && s.duration_ms == old_gap) {
+            return None;
+        }
+        let spare = requested.min(width.saturating_sub(MIN_SCENE_MS));
+        self.scenes[i].duration_ms = width - spare;
+        if existing && spare == 0 {
+            self.scenes.remove(gap);
+            return Some(i - usize::from(left));
+        }
+        if existing {
+            self.scenes[gap].duration_ms = spare;
+        } else if spare > 0 {
+            let mut slot = self.empty_slot(spare);
+            slot.duration_ms = spare;
+            self.scenes.insert(insert, slot);
+            return Some(i + usize::from(left));
+        }
+        Some(i)
+    }
+
+    /// Local insertions next to an empty instrumental slot occupy that slot.
+    /// Never silently discard excess images from a short gap.
+    pub fn insert_at_cut(&mut self, at: usize, ids: &[MediaId], template: Template) -> Result<Range<usize>, String> {
+        if template == Template::Single && !self.lyrics.is_empty() {
+            for i in [Some(at), at.checked_sub(1)].into_iter().flatten() {
+                let Some(scene) = self.scenes.get(i).filter(|s| s.is_empty() && s.cell_count() == 1) else { continue };
+                let start = self.scene_start_ms(i);
+                let end = start + scene.duration_ms;
+                if self.lyrics.iter().any(|l| l.start_ms < end && l.end_ms > start) {
+                    continue;
+                }
+                return self.fill_slot(i, ids);
+            }
+        }
+        Ok(self.insert_images(at, ids, template))
+    }
+
+    pub fn fill_slot(&mut self, index: usize, ids: &[MediaId]) -> Result<Range<usize>, String> {
+        let slot = self.scenes.get(index).filter(|s| s.is_empty()).ok_or("빈칸을 다시 선택해 주세요")?;
+        if ids.len() > (slot.duration_ms / MIN_SCENE_MS).max(1) as usize {
+            return Err("빈칸이 짧아요. 사진 수를 줄여 주세요".into());
+        }
+        Ok(self.fill_gap(index, ids))
+    }
+
+    /// Repair a shifted run using a user-selected, unambiguous photo/cue pair.
+    /// Keep the order and lengths of following edits (including instrumental
+    /// shots) until the next intact cue. Never guess a lyric number by count.
+    pub fn repair_cue(&mut self, photo: SceneId, line: usize) -> Result<usize, String> {
+        let index = self.scenes.iter().position(|s| s.id == photo && !s.is_empty()).ok_or("사진을 다시 선택해 주세요")?;
+        let cue = self.lyrics.get(line).ok_or("SRT 번호를 확인해 주세요")?;
+        let (start, end) = (cue.start_ms, cue.end_ms);
+        if end <= start || self.lyrics.windows(2).any(|l| l[0].end_ms > l[1].start_ms) {
+            return Err("자막 시간이 겹쳐서 맞출 수 없어요".into());
+        }
+        let edges = self.cue_edges();
+        let mut at = 0;
+        let mut prev = 0;
+        let mut next = None;
+        for (i, s) in self.scenes.iter().enumerate() {
+            if i > index && edges.contains(&at) && self.lyrics.iter().any(|l| l.start_ms == at) {
+                next = Some((i, at));
+                break;
+            }
+            at += s.duration_ms;
+            if i < index && edges.contains(&at) && self.lyrics.iter().any(|l| l.end_ms == at) {
+                prev = at;
+            }
+        }
+        if prev > start || next.is_some_and(|(_, t)| t < end) {
+            return Err("이미 맞는 앞뒤 가사와 겹쳐요. SRT 번호를 확인해 주세요".into());
+        }
+        let mut head = self.scenes[..index].to_vec();
+        let mut shot = self.scenes[index].clone();
+        let mut tail = self.scenes[index + 1..next.map_or(self.scenes.len(), |(i, _)| i)].to_vec();
+        // Only the immediately preceding free time can pay for a late start.
+        // Refuse to erase a picture or shorten an earlier locked cue.
+        let fit = |scenes: &mut Vec<Scene>, target: u64, floor: u64| -> Result<u64, String> {
+            let mut total = scenes.iter().map(|s| s.duration_ms).sum::<u64>();
+            while total > target {
+                let Some(last) = scenes.last_mut() else { break };
+                let from = total - last.duration_ms;
+                if from < floor || (!last.is_empty() && target < from + last.duration_ms.min(MIN_SCENE_MS)) {
+                    return Err("다른 사진을 지워야 맞출 수 있어요. 겹친 부분을 먼저 정리해 주세요".into());
+                }
+                if from >= target {
+                    scenes.pop();
+                    total = from;
+                } else {
+                    last.duration_ms = target - from;
+                    total = target;
+                }
+            }
+            Ok(target - total)
+        };
+        let pad = fit(&mut head, start, prev)?;
+        let trailing = if let Some((_, t)) = next { fit(&mut tail, t - end, 0)? } else { 0 };
+        if pad > 0 {
+            let mut gap = self.empty_slot(pad);
+            gap.duration_ms = pad;
+            head.push(gap);
+        }
+        let pos = head.len();
+        shot.duration_ms = end - start;
+        head.push(shot);
+        head.append(&mut tail);
+        if let Some((i, _)) = next {
+            if trailing > 0 {
+                let mut gap = self.empty_slot(trailing);
+                gap.duration_ms = trailing;
+                head.push(gap);
+            }
+            head.extend_from_slice(&self.scenes[i..]);
+        }
+        self.scenes = head;
+        self.extend_lyric_timeline();
+        Ok(pos)
+    }
+
     /// Moves cut `cut` (between scene `cut - 1` and `cut`) to time `t`: the two
     /// scenes share their combined length, everything else stays. Cut `n` (the
     /// end) only changes the last scene.
     pub fn move_cut(&mut self, cut: usize, t: u64) -> bool {
         let n = self.scenes.len();
         if cut == 0 || cut > n {
+            return false;
+        }
+        if self.cue_edges().contains(&self.scene_start_ms(cut)) {
             return false;
         }
         let start = self.scene_start_ms(cut - 1);
@@ -67,7 +222,7 @@ impl Project {
     pub fn absorb_gap(&mut self, photo_id: SceneId, gap_id: SceneId) -> Option<usize> {
         let photo = self.scenes.iter().position(|s| s.id == photo_id && !s.is_empty())?;
         let gap = self.scenes.iter().position(|s| s.id == gap_id && s.is_empty())?;
-        if photo.abs_diff(gap) != 1 {
+        if photo.abs_diff(gap) != 1 || self.cue_edges().contains(&self.scene_start_ms(photo.max(gap))) {
             return None;
         }
         self.scenes[photo].duration_ms = self.scenes[photo].duration_ms.checked_add(self.scenes[gap].duration_ms)?;

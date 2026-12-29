@@ -100,14 +100,7 @@ class _LyricsPageState extends State<LyricsPage> {
         return;
       }
       final placed = result['placed'] as int;
-      final extra = result['extra'] as int;
       if (placed > 0) c.seek(c.project.lyrics.first['start_ms'] as int);
-      final detail = extra > 0
-          ? ' · 남은 $extra개 장면의 사진은 사진 줄로'
-          : placed < n
-          ? ' · 남은 ${n - placed}줄은 빈칸'
-          : '';
-      toast(context, placed == 0 ? '가사 $n줄과 간주 빈 곳을 만들었습니다. [사진 → SRT 번호 지정]으로 넣으세요' : '가사 $n줄에 $placed개 장면을 맞췄어요$detail');
     } on EngineError catch (e) {
       if (mounted) toast(context, 'SRT를 읽지 못했습니다: ${e.message}');
     }
@@ -129,19 +122,16 @@ class _LyricsPageState extends State<LyricsPage> {
     try {
       final text = (await c.engine.call('srt_text'))['result'] as String;
       final file = name.trim().toLowerCase().endsWith('.srt') ? name.trim() : '${name.trim()}.srt';
-      final where = await Native.saveSubtitle(file, text);
-      if (mounted) toast(context, '저장했습니다: $where');
+      await Native.saveSubtitle(file, text);
     } catch (e) {
       if (mounted) toast(context, 'SRT를 저장하지 못했습니다: $e');
     }
   }
 
   Future<void> _sync() async {
-    final count = c.project.scenes.where((s) => !isEmptyScene(s)).length;
     final placed = await c.tryRun('align_lyric_scenes', {}, (e) => toast(context, e)) as int?;
     if (placed == null || !mounted) return;
     c.deselect();
-    toast(context, '가사에 $placed개 장면을 맞췄어요${count > placed ? ' · 남은 사진은 사진 줄로' : ''}');
   }
 
   Future<void> _edit(int i) async {

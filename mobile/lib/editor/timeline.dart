@@ -78,6 +78,7 @@ class _TimelineState extends State<Timeline> {
   static const _pushPastStop = 16.0; // logical pixels, independent of zoom
   Json? _editing;
   int _editIndex = 0;
+  ({int photo, bool left, int edge})? _fixedTrim;
   late final Throttle _throttle = Throttle(widget.c);
   double _width = 0;
 
@@ -166,6 +167,7 @@ class _TimelineState extends State<Timeline> {
     if (t <= 0) return 0;
     if (t >= p.totalMs) return p.scenes.length;
     final i = p.sceneAt(t)!;
+    if (p.lyrics.isNotEmpty && isEmptyScene(p.scenes[i])) return i;
     final mid = p.sceneStart(i) + (p.scenes[i]['duration_ms'] as int) / 2;
     return t < mid ? i : i + 1;
   }
@@ -256,6 +258,7 @@ class _TimelineState extends State<Timeline> {
   void _start(ScaleStartDetails d) {
     final p = _down ?? d.localFocalPoint;
     final y = p.dy;
+    _fixedTrim = null;
     _gapTarget = null;
     _heldAt = null;
     _zoomStart = _pxPerMs;
@@ -276,6 +279,14 @@ class _TimelineState extends State<Timeline> {
       final end = project.sceneStart(i + 1);
       _mode = _handleAt(p.dx, start, end, i == 0 ? _Mode.none : _Mode.sceneStart, _Mode.sceneEnd);
       if (_mode == _Mode.scrub) return;
+      final edges = project.cueEdges;
+      final left = _mode == _Mode.sceneStart;
+      final locked = left ? edges.starts.contains(start) : edges.ends.contains(end);
+      final beside = left ? edges.ends.contains(start) : edges.starts.contains(end);
+      if (locked || (beside && isEmptyScene(project.scenes[i]))) {
+        _mode = _Mode.none;
+        return;
+      }
       _editIndex = _mode == _Mode.sceneEnd ? i + 1 : i;
       cut = _editIndex;
       anchor = _mode == _Mode.sceneEnd ? end : start;
@@ -285,7 +296,14 @@ class _TimelineState extends State<Timeline> {
       if (cut < scenes.length) _maxMs = project.sceneStart(cut + 1) - minimum(cut);
       final direction = _mode == _Mode.sceneEnd ? 1 : -1;
       final other = i + direction;
-      if (other >= 0 && other < scenes.length && !isEmptyScene(scenes[i]) && isEmptyScene(scenes[other])) {
+      if (beside) {
+        _fixedTrim = (photo: scenes[i]['id'] as int, left: left, edge: anchor);
+        if (left) {
+          _minMs = start;
+        } else {
+          _maxMs = end;
+        }
+      } else if (other >= 0 && other < scenes.length && !isEmptyScene(scenes[i]) && isEmptyScene(scenes[other])) {
         _gapTarget = (
           photo: scenes[i]['id'] as int,
           gap: scenes[other]['id'] as int,
@@ -352,6 +370,7 @@ class _TimelineState extends State<Timeline> {
 
   void _finishDrag() {
     _mode = _Mode.none;
+    _fixedTrim = null;
     _gapTarget = null;
     _heldAt = null;
     _editing = null;
@@ -408,7 +427,12 @@ class _TimelineState extends State<Timeline> {
     final t = result.time;
     switch (_mode) {
       case _Mode.sceneEnd || _Mode.sceneStart:
-        _throttle.send('move_cut', {'cut': _editIndex, 't': t});
+        final trim = _fixedTrim;
+        if (trim != null) {
+          _throttle.send('trim_against_cue', {'photo_id': trim.photo, 'left': trim.left, 'edge': trim.edge, 't': t});
+        } else {
+          _throttle.send('move_cut', {'cut': _editIndex, 't': t});
+        }
       case _Mode.overlayStart || _Mode.overlayEnd || _Mode.overlayMove:
         final o = copyJson(_editing!);
         o[_mode == _Mode.overlayEnd ? 'end_ms' : 'start_ms'] = t;
@@ -511,7 +535,7 @@ class _TimelinePainter extends CustomPainter {
     tp.paint(canvas, at);
   }
 
-  void _handles(Canvas canvas, Rect r) {
+  void _handles(Canvas canvas, Rect r, {bool left = true, bool right = true}) {
     final paint = Paint()..color = Colors.white;
     final rr = RRect.fromRectAndRadius(r, const Radius.circular(6));
     canvas.drawRRect(
@@ -521,7 +545,7 @@ class _TimelinePainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2.5,
     );
-    for (final x in [r.left, r.right - _handle]) {
+    for (final x in [if (left) r.left, if (right) r.right - _handle]) {
       final h = RRect.fromRectAndRadius(Rect.fromLTWH(x, r.top, _handle, r.height), const Radius.circular(5));
       canvas.drawRRect(h, paint);
       final mid = x + _handle / 2;
@@ -624,7 +648,13 @@ class _TimelinePainter extends CustomPainter {
             ..strokeWidth = 1.5,
         );
       }
-      if (c.sel == Sel.scene && c.scene == i) _handles(canvas, r);
+      if (c.sel == Sel.scene && c.scene == i) {
+        final edges = p.cueEdges;
+        _handles(canvas, r,
+          left: i > 0 && !edges.starts.contains(start - d) && !(empty && edges.ends.contains(start - d)),
+          right: !edges.ends.contains(start) && !(empty && edges.starts.contains(start)),
+        );
+      }
     }
 
     // Where a dragged tray photo would be inserted.
