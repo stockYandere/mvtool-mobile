@@ -36,8 +36,8 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
   bool busy = false;
   bool marking = false;
   bool resume = false;
-  String? saveError;
-  bool exitWithoutSave = false;
+  late final _session = DirectionSession(c.dir);
+  String? _result;
 
   @override
   void initState() {
@@ -97,13 +97,8 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
     }
   }
 
-  void _save() {
-    try {
-      c.storeMusicPlan(plan.encode());
-      saveError = null;
-    } catch (_) {
-      saveError = '체크 저장 실패 · 눌러서 다시 저장';
-    }
+  void _edited() {
+    _result = null;
     _tick(force: true);
     if (spans.isEmpty) setState(() {});
   }
@@ -121,8 +116,8 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
         plan: plan,
         onSeek: c.seek,
         onSave: () {
-          _save();
-          return saveError == null;
+          _edited();
+          return true;
         },
       ),
     );
@@ -132,11 +127,14 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
     c.pause();
     setState(() => busy = true);
     try {
-      await c.save();
-      final data = await exportDirection(c.dir, c.project, plan, c.name);
-      await Native.direction(jsonEncode(data), save: save);
+      final data = await _session.publish(c.project, plan, c.name);
+      final count = (data['groups'] as List).fold<int>(0, (n, g) => n + (g['frames'] as List).length);
+      final path = await Native.direction(jsonEncode(data), save: save, name: directionName(c.name, count));
+      if (!mounted) return;
+      _result = save ? '저장 완료 · $path' : '스토리보드로 전송 · $count장';
     } catch (e) {
-      if (mounted) toast(context, e is PlatformException ? (e.message ?? '전송 실패') : '연출 전송 실패 · $e');
+      final message = e is PlatformException ? e.message ?? e.code : e.toString();
+      _result = '${save ? "저장" : "전송"} 실패 · $message';
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -159,15 +157,13 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
       if (!mounted) return;
       _refresh();
       c.seek(0);
-      _save();
+      _edited();
       if (c.name == '새 프로젝트' || (music && c.name.startsWith('음악 연출 · '))) {
-        await c.rename('음악 연출 · ${picked.name}');
-      } else {
-        await c.save();
+        c.nameMusicSession('음악 연출 · ${picked.name}');
       }
       if (mounted) _tick(force: true);
     } catch (e) {
-      if (mounted) toast(context, '불러오기 또는 저장 실패 · $e');
+      if (mounted) toast(context, '불러오기 실패 · $e');
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -196,13 +192,13 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
       final captured = contact ?? _captureTime();
       contact = null;
       final t = await captured;
-      if (!mounted) return;
+      if (!mounted || busy) return;
       if (!plan.mark(spans[_index(t)], t)) {
         toast(context, '구간 시작은 첫 그림으로 자동 지정돼요. 구간 안에서 체크해 주세요.');
         return;
       }
       HapticFeedback.selectionClick();
-      _save();
+      _edited();
     } finally {
       marking = false;
     }
@@ -249,7 +245,7 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
                           InkWell(
                             onTap: () {
                               plan.layouts['${span.start}'] = entry.key;
-                              _save();
+                              _edited();
                               Navigator.pop(sheet);
                               c.play(this);
                             },
@@ -296,7 +292,7 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
                           ? null
                           : () {
                               plan.removeMark(t);
-                              _save();
+                              _edited();
                               Navigator.pop(sheet);
                             },
                     ),
@@ -320,19 +316,9 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
     final total = c.total;
     final audio = c.project.audioMedia();
     return PopScope(
-      canPop: !busy && (saveError == null || exitWithoutSave),
-      onPopInvokedWithResult: (popped, _) async {
-        if (popped) {
-          c.pause();
-        } else if (!busy && saveError != null) {
-          _save();
-          if (saveError != null && await confirm(context, '체크를 저장하지 못했어요. 변경 사항을 버리고 나갈까요?', '나가기') && mounted) {
-            setState(() => exitWithoutSave = true);
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) Navigator.pop(context);
-            });
-          }
-        }
+      canPop: !busy,
+      onPopInvokedWithResult: (popped, _) {
+        if (popped) c.pause();
       },
       child: Scaffold(
         appBar: AppBar(
@@ -345,7 +331,7 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
               PopupMenuButton<bool>(
                 tooltip: '스토리보드로 보내기',
                 icon: const Icon(Icons.ios_share),
-                enabled: !busy && saveError == null,
+                enabled: !busy,
                 onSelected: _send,
                 itemBuilder: (_) => const [
                   PopupMenuItem(value: false, child: Text('MV Storyboard로 보내기')),
@@ -370,10 +356,15 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
               ? const Center(child: CircularProgressIndicator())
               : Column(
                   children: [
-                    if (saveError != null)
-                      TextButton(
-                        onPressed: _save,
-                        child: Text(saveError!, style: const TextStyle(color: Colors.orangeAccent)),
+                    if (_result != null)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+                        child: Text(
+                          _result!,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: _result!.contains('실패') ? Colors.orangeAccent : Colors.tealAccent),
+                        ),
                       ),
                     if (span == null)
                       const Expanded(
@@ -553,7 +544,7 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
                                   ? null
                                   : () {
                                       plan.removeMark(plan.marks.last);
-                                      _save();
+                                      _edited();
                                     },
                               icon: const Icon(Icons.undo),
                             ),

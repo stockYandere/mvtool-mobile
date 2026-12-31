@@ -121,7 +121,8 @@ class MainActivity : FlutterActivity() {
             "direction" -> {
                 val text = call.argument<String>("text")!!
                 if (call.argument<Boolean>("save") == true) {
-                    background(result) { saveSubtitle("MV-${System.currentTimeMillis()}.json", text, true) }
+                    val name = requireNotNull(call.argument<String>("name"))
+                    background(result) { saveDirectionFile(name, text) }
                 } else {
                     sendDirection(text)
                     result.success(null)
@@ -467,8 +468,29 @@ class MainActivity : FlutterActivity() {
         main.post { result.success(out) }
     }
 
+    // Remember only the MediaStore URI we created. Never replace an unrelated file.
+    private fun saveDirectionFile(name: String, text: String): String {
+        val plan = org.json.JSONObject(text).getString("plan_id")
+        val prefs = getSharedPreferences("direction_exports", MODE_PRIVATE)
+        prefs.getString(plan, null)?.let { stored ->
+            val uri = Uri.parse(stored)
+            val existing = runCatching {
+                val same = contentResolver.openInputStream(uri)?.bufferedReader()?.use {
+                    it.readText() == text
+                } == true
+                if (!same) null else contentResolver.query(uri, arrayOf(
+                    MediaStore.Downloads.RELATIVE_PATH, MediaStore.Downloads.DISPLAY_NAME
+                ), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0).trimEnd('/') + "/" + c.getString(1) else null
+                }
+            }.getOrNull()
+            if (existing != null) return existing
+        }
+        return saveSubtitle(name, text, true) { uri -> prefs.edit().putString(plan, uri.toString()).apply() }
+    }
+
     /** Saves an .srt into Download/srt (no permission needed); returns where it went. */
-    private fun saveSubtitle(name: String, text: String, direction: Boolean = false): String {
+    private fun saveSubtitle(name: String, text: String, direction: Boolean = false, published: (Uri) -> Unit = {}): String {
         val folder = if (direction) "MVTool" else "srt"
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)
@@ -478,10 +500,22 @@ class MainActivity : FlutterActivity() {
         }
         val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: throw IllegalStateException("파일을 만들 수 없습니다")
-        contentResolver.openOutputStream(uri)!!.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-        values.clear()
-        values.put(MediaStore.Downloads.IS_PENDING, 0)
-        contentResolver.update(uri, values, null, null)
+        try {
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            requireNotNull(contentResolver.openOutputStream(uri)).use { it.write(bytes) }
+            if (direction) {
+                check(contentResolver.openInputStream(uri)?.use { it.readBytes().contentEquals(bytes) } == true) {
+                    "연출 파일을 확인하지 못했어요"
+                }
+            }
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            check(contentResolver.update(uri, values, null, null) == 1) { "파일 저장을 마치지 못했어요" }
+        } catch (error: Exception) {
+            runCatching { contentResolver.delete(uri, null, null) }
+            throw error
+        }
+        published(uri)
         // The provider may have renamed it ("이름 (1).srt") if the name was taken.
         val saved = contentResolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null

@@ -98,7 +98,8 @@ class Native {
   static Future<Map?> pendingFrames() async => android ? await _channel.invokeMapMethod('pendingFrames') : null;
   static Future<Map?> takeFrames(String id) => _channel.invokeMapMethod('takeFrames', {'id': id});
   static Future<void> cancelFrames(String id) => _channel.invokeMethod('cancelFrames', {'id': id});
-  static Future<String?> direction(String text, {required bool save}) => _channel.invokeMethod<String>('direction', {'text': text, 'save': save});
+  static Future<String?> direction(String text, {required bool save, required String name}) =>
+      _channel.invokeMethod<String>('direction', {'text': text, 'save': save, 'name': name});
 
   /// Photos imported so far, and how many were picked.
   static Stream<(int, int)> get importProgress {

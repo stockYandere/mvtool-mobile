@@ -38,6 +38,7 @@ class _Saved {
 
 class _HomePageState extends State<HomePage> {
   List<_Saved> _projects = [];
+  List<_Saved> _directions = [];
   final Stopwatch _exitWindow = Stopwatch();
   static const _exitDelay = Duration(seconds: 2);
 
@@ -232,7 +233,8 @@ class _HomePageState extends State<HomePage> {
     if (!mounted) return;
     setState(() {
       _root = root;
-      _projects = list;
+      _projects = list.where((p) => !p.music).toList();
+      _directions = list.where((p) => p.music).toList();
     });
   }
 
@@ -246,6 +248,48 @@ class _HomePageState extends State<HomePage> {
         builder: (_) => ToolLayoutPage(initial: saved is Json ? saved : {}, save: (layouts) => Native.saveSetting('tool_layouts', layouts)),
       ),
     );
+  }
+
+  Future<void> _history() async {
+    final entry = await showModalBottomSheet<_Saved>(
+      context: context,
+      useSafeArea: true,
+      builder: (context) => Column(
+        children: [
+          const ListTile(title: Text('음악 연출 기록'), subtitle: Text('전송하거나 직접 저장한 연출과 이전 버전의 작업입니다.')),
+          Expanded(
+            child: ListView.builder(
+              itemCount: _directions.length,
+              itemBuilder: (context, i) {
+                final p = _directions[i];
+                final date = DateTime.fromMillisecondsSinceEpoch(p.updated).toString().split('.').first;
+                final count = p.meta['frames'];
+                return ListTile(
+                  title: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  subtitle: Text(count == null ? date : '$date · $count장'),
+                  onTap: () => Navigator.pop(context, p),
+                  trailing: IconButton(
+                    icon: const Icon(Icons.delete_outline),
+                    tooltip: '연출 기록 삭제',
+                    onPressed: () async {
+                      if (!await confirm(context, '이 연출을 삭제하면 연결된 Pocket 그림을 원래 시간에 불러올 수 없어요. 삭제할까요?', '삭제') || !context.mounted) return;
+                      try {
+                        await p.dir.delete(recursive: true);
+                        if (context.mounted) Navigator.pop(context);
+                        await _load();
+                      } on FileSystemException {
+                        if (context.mounted) toast(context, '삭제하지 못했어요.');
+                      }
+                    },
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+    if (mounted && entry != null) await _music(entry.dir);
   }
 
   bool _openingMusic = false;
@@ -263,7 +307,7 @@ class _HomePageState extends State<HomePage> {
         dir.createSync();
         await widget.engine.call('new', {'width': aspect.$2, 'height': aspect.$3});
       }
-      final c = await EditorController.open(widget.engine, dir);
+      final c = await EditorController.open(widget.engine, dir, musicSession: true);
       try {
         if (!mounted) return;
         final route = MaterialPageRoute<void>(builder: (_) => MusicDirectionPage(c: c));
@@ -274,11 +318,11 @@ class _HomePageState extends State<HomePage> {
         _musicRoute = null;
         c.dispose();
       }
-      if (existing == null && dir.existsSync() && dir.listSync().isEmpty) dir.deleteSync();
       await _load();
     } catch (e) {
       if (mounted) toast(context, '음악 연출을 열지 못했어요 · $e');
     } finally {
+      if (existing == null && dir.existsSync() && dir.listSync().isEmpty) dir.deleteSync();
       _openingMusic = false;
     }
   }
@@ -337,7 +381,10 @@ class _HomePageState extends State<HomePage> {
                             ),
                             const SizedBox(height: 6),
                             Text(a.$1),
-                            FittedBox(fit: BoxFit.scaleDown, child: Text('${a.$2}×${a.$3}', style: const TextStyle(fontSize: 11))),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text('${a.$2}×${a.$3}', style: const TextStyle(fontSize: 11)),
+                            ),
                             Text(
                               a.$2 > a.$3
                                   ? '유튜브'
@@ -382,7 +429,8 @@ class _HomePageState extends State<HomePage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (p.music) ListTile(leading: const Icon(Icons.movie_outlined), title: const Text('일반 편집기에서 열기'), onTap: () => Navigator.pop(context, 'edit')),
+            if (p.music)
+              ListTile(leading: const Icon(Icons.movie_outlined), title: const Text('일반 편집기에서 열기'), onTap: () => Navigator.pop(context, 'edit')),
             ListTile(leading: const Icon(Icons.edit), title: const Text('이름 바꾸기'), onTap: () => Navigator.pop(context, 'rename')),
             ListTile(leading: const Icon(Icons.copy), title: const Text('복제'), onTap: () => Navigator.pop(context, 'copy')),
             ListTile(
@@ -427,6 +475,7 @@ class _HomePageState extends State<HomePage> {
         appBar: _chosen.isEmpty
             ? AppBar(
                 actions: [
+                  if (_directions.isNotEmpty) IconButton(tooltip: '음악 연출 기록', icon: const Icon(Icons.history), onPressed: _history),
                   TextButton.icon(onPressed: _editTools, icon: const Icon(Icons.tune, size: 19), label: const Text('도구 편집')),
                 ],
                 title: const Text('MV Tool', style: TextStyle(fontWeight: FontWeight.w700)),

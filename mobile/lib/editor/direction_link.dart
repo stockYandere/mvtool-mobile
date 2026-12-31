@@ -176,7 +176,13 @@ List<Json> storyboardCues(List raw, int slots) {
   return cues;
 }
 
-Future<(Directory, int)> importStoryboard(Directory root, Json transfer, List<Json> cues, {required (String, int, int) aspect, Json? subtitle}) async {
+Future<(Directory, int)> importStoryboard(
+  Directory root,
+  Json transfer,
+  List<Json> cues, {
+  required (String, int, int) aspect,
+  Json? subtitle,
+}) async {
   final images = (transfer['pictures'] as Map).cast<String, String>();
   if (images.isEmpty) throw const FormatException('가져올 그림이 없어요.');
   final groups = <Json>[], lyrics = <Json>[];
@@ -248,4 +254,70 @@ Future<(Directory, int)> _saveEdit(Directory root, Json project, int missing, St
     rethrow;
   }
   return (target, missing);
+}
+
+// Only an explicit handoff creates a project on disk. Each revision has its
+// own numeric folder so old Pocket jobs can still resolve their original IDs.
+class DirectionSession {
+  DirectionSession(this.origin);
+  final Directory origin;
+  Directory? _latest;
+
+  Future<Json> publish(Json project, MusicPlan plan, String title) async {
+    final groups = directionSpans(project, plan);
+    final count = groups.fold<int>(0, (n, g) => n + (g['frames'] as List).length);
+    if (count == 0 || count > 1000) throw const FormatException('그림 1~1,000장까지 연동할 수 있어요.');
+    final root = origin.parent;
+    final last = _latest ?? origin;
+    final metaFile = File('${last.path}/meta.json');
+    final previous = await metaFile.exists() ? jsonDecode(await metaFile.readAsString()) as Json : <String, dynamic>{};
+    final linkFile = File('${last.path}/direction.json');
+    final link = await linkFile.exists() ? jsonDecode(await linkFile.readAsString()) as Json : null;
+    final family = previous['direction_family'] ?? origin.uri.pathSegments.where((s) => s.isNotEmpty).last;
+    final source = _source(project, groups);
+    final same =
+        link != null && link['project'] == last.uri.pathSegments.where((s) => s.isNotEmpty).last && jsonEncode(link['source']) == jsonEncode(source);
+    final meta = {
+      'name': title,
+      'music_plan': plan.encode(),
+      'updated': DateTime.now().millisecondsSinceEpoch,
+      'duration_ms': max(project.totalMs, project.audioRange()?.$2 ?? 0),
+      'direction_family': family,
+      'frames': count,
+      if (same ? previous['previous_plan'] != null : link != null) 'previous_plan': same ? previous['previous_plan'] : link['id'],
+    };
+    if (same) {
+      // A position-only edit must remain visible to an already linked set.
+      final tmp = File('${metaFile.path}.tmp');
+      await tmp.writeAsString(jsonEncode({...previous, ...meta}), flush: true);
+      await tmp.rename(metaFile.path);
+      final data = await exportDirection(last, project, plan, title);
+      return {...data, 'family_id': family, 'previous_plan': meta['previous_plan']};
+    }
+    var key = DateTime.now().millisecondsSinceEpoch;
+    while (await Directory('${root.path}/$key').exists()) {
+      key++;
+    }
+    final staging = await root.createTemp('.sending-');
+    try {
+      final dir = await Directory('${staging.path}/$key').create();
+      await File('${dir.path}/project.mvproj').writeAsString(jsonEncode(project), flush: true);
+      await File('${dir.path}/meta.json').writeAsString(jsonEncode(meta), flush: true);
+      final data = await exportDirection(dir, project, plan, title);
+      _latest = await dir.rename('${root.path}/$key');
+      return {...data, 'family_id': family, 'previous_plan': meta['previous_plan']};
+    } finally {
+      if (await staging.exists()) await staging.delete(recursive: true);
+    }
+  }
+}
+
+String directionName(String title, int count) {
+  final clean = title
+      .replaceFirst(RegExp(r'^음악 연출 · '), '')
+      .replaceFirst(RegExp(r'\.[a-z0-9A-Z]{1,5}$'), '')
+      .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1f]'), '_')
+      .trim();
+  final stem = clean.isEmpty ? 'MV' : String.fromCharCodes(clean.runes.take(48));
+  return '${stem}_연출_$count장.json';
 }

@@ -58,4 +58,28 @@ void main() {
     await meta.writeAsString(jsonEncode({'music_plan': MusicPlan().encode()}));
     await expectLater(importDirection(root, transfer), throwsFormatException);
   });
+
+  test('manual handoff keeps both revisions and reuses an unchanged plan', () async {
+    final root = await Directory.systemTemp.createTemp();
+    addTearDown(() => root.delete(recursive: true));
+    final origin = await Directory('${root.path}/1740000000000').create();
+    final session = DirectionSession(origin);
+    final marks = MusicPlan();
+    final one = await session.publish(p, marks, 'song');
+    final same = await session.publish(p, marks, 'song');
+    expect(same, one);
+    marks.marks.add(2000);
+    final next = await session.publish(p, marks, 'song');
+    expect(next['plan_id'], isNot(one['plan_id']));
+    expect(next['previous_plan'], one['plan_id']);
+    expect(next['family_id'], one['family_id']);
+    expect(origin.listSync(), isEmpty);
+    for (final rev in [one, next]) {
+      await importDirection(root, {
+        'plan_id': rev['plan_id'],
+        'pictures': {'001-A': 'a.png'},
+      });
+    }
+    expect(directionName('음악 연출 · 봄/비.mp3', 47), '봄_비_연출_47장.json');
+  });
 }

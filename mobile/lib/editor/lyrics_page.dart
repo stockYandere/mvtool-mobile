@@ -13,6 +13,28 @@ import 'timing.dart';
 import 'srt_maker.dart';
 import 'tools.dart' show SubtitleSheet;
 
+Future<void> importSubtitle(BuildContext context, EditorController c, {VoidCallback? onImported}) async {
+  c.pause();
+  final f = await pickSubtitle(context);
+  if (f == null || !context.mounted) return;
+  try {
+    final result = await c.run('import_srt', {'path': f.path}) as Json;
+    if (!context.mounted) return;
+    onImported?.call();
+    c.deselect();
+    final n = result['lines'] as int;
+    final warning = result['warning'];
+    if (warning != null) {
+      toast(context, '가사 $n줄만 불러왔어요. $warning');
+      return;
+    }
+    final placed = result['placed'] as int;
+    if (placed > 0 && c.project.lyrics.isNotEmpty) c.seek(c.project.lyrics.first['start_ms'] as int);
+  } on EngineError catch (e) {
+    if (context.mounted) toast(context, 'SRT를 읽지 못했습니다: ${e.message}');
+  }
+}
+
 class LyricsPage extends StatefulWidget {
   const LyricsPage({super.key, required this.c});
   final EditorController c;
@@ -85,26 +107,7 @@ class _LyricsPageState extends State<LyricsPage> {
     setState(() {});
   }
 
-  Future<void> _importSrt() async {
-    final f = await pickSubtitle(context);
-    if (f == null) return;
-    try {
-      final result = await c.run('import_srt', {'path': f.path}) as Json;
-      if (!mounted) return;
-      setState(() => _chosen = []);
-      c.deselect();
-      final n = result['lines'] as int;
-      final warning = result['warning'];
-      if (warning != null) {
-        toast(context, '가사 $n줄만 불러왔어요. $warning');
-        return;
-      }
-      final placed = result['placed'] as int;
-      if (placed > 0) c.seek(c.project.lyrics.first['start_ms'] as int);
-    } on EngineError catch (e) {
-      if (mounted) toast(context, 'SRT를 읽지 못했습니다: ${e.message}');
-    }
-  }
+  Future<void> _importSrt() => importSubtitle(context, c, onImported: () => setState(() => _chosen = []));
 
   Future<void> _makeSrt() async {
     if (c.project.audio == null) {

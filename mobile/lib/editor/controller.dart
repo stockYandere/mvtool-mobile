@@ -87,7 +87,7 @@ class EditorController extends ChangeNotifier {
     return null;
   }
 
-  static Future<EditorController> open(Engine engine, Directory dir) async {
+  static Future<EditorController> open(Engine engine, Directory dir, {bool musicSession = false}) async {
     final file = File('${dir.path}/project.mvproj');
     final existing = file.existsSync();
     if (!existing) {
@@ -103,7 +103,7 @@ class EditorController extends ChangeNotifier {
       }
     }
     final reply = existing ? await engine.call('open', {'path': file.path}) : await engine.call('get');
-    final c = EditorController(engine, dir, reply['project'] as Json);
+    final c = EditorController(engine, dir, reply['project'] as Json).._musicSession = musicSession;
     final layouts = (await Native.settings())['tool_layouts'];
     if (layouts is Json) c.toolLayouts = layouts;
     final meta = File('${dir.path}/meta.json');
@@ -629,7 +629,10 @@ class EditorController extends ChangeNotifier {
 
   // ---- saving ----
 
+  bool _musicSession = false;
+
   void _scheduleSave() {
+    if (_musicSession) return;
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(milliseconds: 800), save);
   }
@@ -660,10 +663,8 @@ class EditorController extends ChangeNotifier {
 
   Json? get musicPlan => _meta['music_plan'] as Json?;
 
-  void storeMusicPlan(Json plan) {
-    _meta['music_plan'] = plan;
-    _meta['updated'] = DateTime.now().millisecondsSinceEpoch;
-    _writeMeta();
+  void nameMusicSession(String title) {
+    if (_musicSession) _meta['name'] = title;
   }
 
   void _writeMeta() {

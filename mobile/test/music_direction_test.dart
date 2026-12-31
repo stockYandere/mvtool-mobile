@@ -43,7 +43,7 @@ void main() {
     expect(again.layout(rows[1], 7), 'cut');
   });
 
-  testWidgets('compact dedicated page checks, chooses a layout, previews and persists without photos', (tester) async {
+  testWidgets('compact dedicated page checks, chooses a layout, previews and leaves no draft on disk', (tester) async {
     tester.view.physicalSize = const Size(340, 620);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -92,10 +92,7 @@ void main() {
     await tester.tap(find.byTooltip('일시정지'));
     await tester.pumpAndSettle();
     expect(find.text('3장 좌우 분할'), findsOneWidget);
-    final meta = jsonDecode(File('${dir.path}/meta.json').readAsStringSync()) as Json;
-    final saved = MusicPlan(meta['music_plan'] as Json);
-    expect(saved.marks, [1700, 3200]);
-    expect(saved.layouts['1000'], 'columns');
+    expect(dir.listSync(), isEmpty);
     await tester.pumpWidget(const SizedBox());
     c.dispose();
   });

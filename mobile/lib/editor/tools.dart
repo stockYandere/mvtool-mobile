@@ -1027,7 +1027,7 @@ class Tools {
         return [
           ToolItem(ToolCode.photos, addPhotos),
           ToolItem(ToolCode.music, addMusic),
-          ToolItem(ToolCode.mainLyrics, openLyrics),
+          ToolItem(ToolCode.mainLyrics, () => importSubtitle(context, c)),
           ToolItem(ToolCode.sync, () => adjustSync(context, c), enabled: c.project.lyrics.isNotEmpty || c.project.scenes.isNotEmpty),
           ToolItem(ToolCode.autoSync, autoSync, enabled: c.project.scenes.isNotEmpty),
           ToolItem(ToolCode.layout, regroupAll, enabled: c.project.scenes.isNotEmpty),
