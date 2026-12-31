@@ -1,9 +1,11 @@
 import 'dart:convert';
 
 import 'direction_link.dart';
+import 'character_positions.dart';
 
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -104,6 +106,26 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
     }
     _tick(force: true);
     if (spans.isEmpty) setState(() {});
+  }
+
+  Future<void> _positions(int time) async {
+    c.pause();
+    final frames = positionFrames(c.project, plan);
+    if (frames.isEmpty) return;
+    await showDialog<void>(
+      context: context,
+      useSafeArea: false,
+      builder: (_) => CharacterPositionEditor(
+        frames: frames,
+        initialTime: time,
+        plan: plan,
+        onSeek: c.seek,
+        onSave: () {
+          _save();
+          return saveError == null;
+        },
+      ),
+    );
   }
 
   Future<void> _send(bool save) async {
@@ -273,7 +295,7 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
                       onDeleted: t == span.start
                           ? null
                           : () {
-                              plan.marks.remove(t);
+                              plan.removeMark(t);
                               _save();
                               Navigator.pop(sheet);
                             },
@@ -290,7 +312,10 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
   @override
   Widget build(BuildContext context) {
     final span = spans.isEmpty ? null : spans[current];
-    final count = span == null ? 1 : plan.times(span).length;
+    final times = span == null ? [0] : plan.times(span);
+    final count = times.length;
+    final active = step.clamp(0, count - 1);
+    final locations = [for (final time in times) plan.positionsAt(time)];
     final layout = span == null ? 'cut' : plan.layout(span, count);
     final total = c.total;
     final audio = c.project.audioMedia();
@@ -380,7 +405,7 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
                               child: ClipRRect(
                                 borderRadius: BorderRadius.circular(8),
                                 child: CustomPaint(
-                                  painter: _Panels(layout, count, step, false),
+                                  painter: _Panels(layout, count, active, false, locations),
                                   child: Align(
                                     alignment: const Alignment(0, 0.82),
                                     child: FractionallySizedBox(
@@ -418,7 +443,13 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
                                 style: const TextStyle(fontSize: 12, color: Colors.white60),
                               ),
                             ),
-                            const SizedBox(width: 10),
+                            TextButton.icon(
+                              onPressed: () => _positions(c.playhead.value),
+                              style: TextButton.styleFrom(foregroundColor: Colors.tealAccent, minimumSize: const Size(0, 36)),
+                              icon: const Icon(Icons.person_pin_circle_outlined, size: 18),
+                              label: Text(locations[active].isEmpty ? '캐릭터 위치' : '위치 ${locations[active].length}명'),
+                            ),
+                            const SizedBox(width: 8),
                             Text(
                               '체크 ${plan.marks.length}',
                               style: const TextStyle(color: Colors.tealAccent, fontWeight: FontWeight.bold),
@@ -488,7 +519,20 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
                                       n == 1 ? '1장' : '$n장 ${musicLayouts[plan.layout(s, n)]}',
                                       style: TextStyle(color: n == 1 ? Colors.white54 : Colors.tealAccent, fontSize: 12),
                                     ),
-                                    const Icon(Icons.chevron_right, color: Colors.white54),
+                                    IconButton(
+                                      tooltip: '${s.label} 캐릭터 위치',
+                                      onPressed: () {
+                                        final time = i == current ? c.playhead.value : s.start;
+                                        c.pause();
+                                        c.seek(time);
+                                        _positions(time);
+                                      },
+                                      icon: Icon(
+                                        Icons.person_pin_circle_outlined,
+                                        size: 21,
+                                        color: plan.times(s).any((t) => plan.positionsAt(t).isNotEmpty) ? Colors.tealAccent : Colors.white54,
+                                      ),
+                                    ),
                                   ],
                                 ),
                               ),
@@ -508,7 +552,7 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
                               onPressed: plan.marks.isEmpty
                                   ? null
                                   : () {
-                                      plan.marks.removeLast();
+                                      plan.removeMark(plan.marks.last);
                                       _save();
                                     },
                               icon: const Icon(Icons.undo),
@@ -556,7 +600,8 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
 }
 
 class _Panels extends CustomPainter {
-  _Panels(this.layout, this.count, this.active, this.small);
+  _Panels(this.layout, this.count, this.active, this.small, [this.locations = const []]);
+  final List<CharacterPositions> locations;
   final String layout;
   final int count, active;
   final bool small;
@@ -593,6 +638,15 @@ class _Panels extends CustomPainter {
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.5,
       );
+      if (i < locations.length && locations[i].isNotEmpty) {
+        for (final e in locations[i].entries) {
+          final p = e.value;
+          final shift = (dr - dl) * p.x + dl;
+          final at = Offset(l + (r - l) * p.x + shift * (1 - 2 * p.y), t + (b - t) * p.y);
+          paintCharacter(canvas, at, e.key, math.min(10, math.min(r - l, b - t) * .12));
+        }
+        continue;
+      }
       final text = TextPainter(
         text: TextSpan(
           text: small && cut ? '1 → $count' : '${i + 1}',
@@ -605,5 +659,6 @@ class _Panels extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_Panels old) => layout != old.layout || count != old.count || active != old.active || small != old.small;
+  bool shouldRepaint(_Panels old) =>
+      layout != old.layout || count != old.count || active != old.active || small != old.small || !listEquals(locations, old.locations);
 }

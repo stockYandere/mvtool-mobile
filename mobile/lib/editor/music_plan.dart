@@ -25,20 +25,77 @@ List<MusicSpan> musicSpans(List<Json> lyrics, int end) {
 
 const musicLayouts = {'cut': '순차 교체', 'columns': '좌우 분할', 'rows': '상하 분할', 'diagonal': '대각선', 'grid': '격자'};
 
+typedef CharacterPoint = ({double x, double y});
+typedef CharacterPositions = Map<int, CharacterPoint>;
+
+CharacterPoint characterPoint(double x, double y) {
+  double axis(double v) => (v.clamp(.035, .965) * 1000).round() / 1000;
+  return (x: axis(x), y: axis(y));
+}
+
 class MusicPlan {
   MusicPlan([Json? saved]) {
     if (saved == null) return;
     marks.addAll((saved['marks_ms'] as List).cast<int>());
     layouts.addAll((saved['layouts'] as Json).cast<String, String>());
+    final stored = saved['character_positions'];
+    if (stored is! Json) return;
+    for (final frame in stored.entries) {
+      final time = int.tryParse(frame.key);
+      final slots = frame.value;
+      if (time == null || time < 0 || slots is! Json) continue;
+      for (final entry in slots.entries) {
+        final slot = int.tryParse(entry.key);
+        if (slot == null || slot < 1 || slot > 32) continue;
+        if (entry.value case {'x': num x, 'y': num y} when x.isFinite && y.isFinite) {
+          place(time, slot, characterPoint(x.toDouble(), y.toDouble()));
+        }
+      }
+    }
   }
 
   // Insertion order matters for undo after seeking backwards.
   final marks = <int>[];
   final layouts = <String, String>{};
 
+  // Use absolute song time so inserting a beat never shifts other frames.
+  final _positions = <int, CharacterPositions>{};
+  CharacterPositions positionsAt(int time) => _positions[time] ?? const {};
+
+  void place(int time, int slot, CharacterPoint? point) {
+    final next = {...positionsAt(time)};
+    if (point == null) {
+      next.remove(slot);
+    } else {
+      next[slot] = point;
+    }
+    if (next.isEmpty) {
+      _positions.remove(time);
+    } else {
+      _positions[time] = Map.unmodifiable(next);
+    }
+  }
+
+  void copyPositions(int from, int to) {
+    final source = _positions[from];
+    if (source != null) _positions[to] = source;
+  }
+
+  void resetPositions(int time) => _positions.remove(time);
+
+  void removeMark(int time) {
+    marks.remove(time);
+    resetPositions(time);
+  }
+
+  Json pointsJson(int time) => {
+    for (final e in positionsAt(time).entries) '${e.key}': {'x': e.value.x, 'y': e.value.y},
+  };
+
   Json encode() => {
     'marks_ms': [...marks],
     'layouts': {...layouts},
+    if (_positions.isNotEmpty) 'character_positions': {for (final t in _positions.keys) '$t': pointsJson(t)},
   };
 
   List<int> times(MusicSpan span) => [span.start, ...marks.where((t) => t > span.start && t < span.end)]..sort();

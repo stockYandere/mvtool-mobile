@@ -60,6 +60,14 @@ Future<Json> exportDirection(Directory dir, Json project, MusicPlan plan, String
   final tmp = File('${file.path}.tmp');
   await tmp.writeAsString(jsonEncode({'project': key, 'id': id, 'source': source}), flush: true);
   await tmp.rename(file.path);
+  // Keep the link tied to timing and layout only. Position edits are read
+  // from meta.json by Pocket, even for an already linked board.
+  for (final group in groups) {
+    for (final frame in (group['frames'] as List).cast<Json>()) {
+      final time = frame['at_ms'] as int;
+      if (plan.positionsAt(time).isNotEmpty) frame['character_positions'] = plan.pointsJson(time);
+    }
+  }
   return output;
 }
 

@@ -46,6 +46,10 @@
             </intent-filter>
         </activity>
         <provider
+            android:name=".PositionProvider"
+            android:authorities="${applicationId}.positions"
+            android:exported="true" />
+        <provider
             android:name=".UpdateProvider"
             android:authorities="${applicationId}.updates"
             android:exported="false"
