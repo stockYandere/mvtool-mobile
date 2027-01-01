@@ -510,7 +510,7 @@ class Tools {
     final count = await _run('timed_layout', {
       'start': first,
       if (template == null) 'from_next': true else ...layoutArgs(template),
-      if (end != null) 'end': end,
+      'end': ?end,
     });
     if (count is! int || !context.mounted) return;
     c.select(Sel.scene, scene: first);
