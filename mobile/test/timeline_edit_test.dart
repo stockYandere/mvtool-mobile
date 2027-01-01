@@ -45,6 +45,83 @@ class _Recorder implements Engine {
 }
 
 void main() {
+  testWidgets('main filter follows individual timeline photos and keeps separate adjustments', (tester) async {
+    final engine = _Recorder();
+    final p = _fixture();
+    p.settings['look'] = {'filter': 'None', 'strength': 1.0, 'brightness': 0.0, 'contrast': 0.0, 'saturation': 0.0, 'warmth': 0.0};
+    p.scenes[0]['cells'] = <Json>[];
+    final c = EditorController(engine, Directory.systemTemp, p);
+    addTearDown(c.dispose);
+    c.seek(2500);
+    late Tools tools;
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) {
+      tools = Tools(c, () => context);
+      return const Scaffold();
+    })));
+    tools.items().singleWhere((item) => item.code == ToolCode.look).onTap();
+    await tester.pumpAndSettle();
+    expect(find.text('사진 1 / 3 · 개별 필터'), findsOneWidget);
+    expect(c.playhead.value, 2500);
+    await tester.tap(find.text('흑백'));
+    await tester.pumpAndSettle();
+    expect(engine.calls.single.$1, 'set_photo_look');
+    expect(engine.calls.single.$2['scene'], 1);
+    expect(engine.calls.single.$2['look']['filter'], 'Mono');
+    await tester.tap(find.byTooltip('다음 사진'));
+    await tester.pumpAndSettle();
+    expect(c.project.sceneAt(c.playhead.value), 2);
+    expect(tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '원본')).selected, isTrue);
+    await tester.tap(find.text('빈티지'));
+    await tester.pumpAndSettle();
+    expect(engine.calls.last.$2['scene'], 2);
+    expect(engine.calls.last.$2['look']['filter'], 'Vintage');
+    await tester.tap(find.byTooltip('이전 사진'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '흑백')).selected, isTrue);
+    await tester.tap(find.text('초기화'));
+    await tester.pumpAndSettle();
+    expect(engine.calls.last.$2['scene'], 1);
+    expect(engine.calls.last.$2['look']['filter'], 'None');
+    expect(engine.calls.every((call) => call.$1 == 'set_photo_look'), isTrue);
+    await tester.tap(find.text('완료'));
+    await tester.pumpAndSettle();
+  });
+
+  for (final left in [true, false]) {
+    testWidgets('SRT edge stops exactly at the adjacent cue through gaps (left=$left)', (tester) async {
+      final engine = _Recorder();
+      final p = _fixture();
+      p.lyrics.addAll([
+        {'start_ms': 0, 'end_ms': 1223, 'text': 'A'},
+        {'start_ms': 2250, 'end_ms': 3750, 'text': 'B'},
+        {'start_ms': 4641, 'end_ms': 7000, 'text': 'C'},
+      ]);
+      final c = EditorController(engine, Directory.systemTemp, p);
+      addTearDown(c.dispose);
+      c.select(Sel.lyric, lyric: 1);
+      c.seek(3000);
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: Timeline(c: c, onAddPhotos: () {}, onFillGap: (_) {}))));
+      final finger = await tester.startGesture(Offset(400 + (left ? -37.5 : 37.5), 145));
+      await finger.moveBy(Offset(left ? -35 : 35, 0));
+      await tester.pump(const Duration(milliseconds: 90));
+      await finger.moveBy(Offset(left ? -150 : 150, 0));
+      await finger.up();
+      await tester.pump();
+      final expected = [for (final line in p.lyrics) copyJson(line)];
+      expected[1][left ? 'start_ms' : 'end_ms'] = left ? 1223 : 4641;
+      expect(engine.calls.last.$1, 'set_lyrics');
+      expect(engine.calls.last.$2['lyrics'], expected);
+      c.seek(left ? 0 : 8000);
+      final tools = Tools(c, () => tester.element(find.byType(Timeline)));
+      if (left) {
+        await tools.lyricStartHere();
+      } else {
+        await tools.lyricEndHere();
+      }
+      expect(engine.calls.last.$2['lyrics'], expected);
+    });
+  }
+
   test('custom layouts ignore stale IDs and include newly available tools once', () {
     final layout = ToolLayout.read(ToolGroup.photo, {
       'photo': {

@@ -178,6 +178,25 @@ int entranceFadeMs(Json scene, int cell, int fps) {
   return fade;
 }
 
+/// Keep the opposite edge and all other cues fixed. Already overlapping
+/// imports can be shortened without forcing a neighbour to move.
+({int minMs, int? maxMs}) lyricEdgeLimits(List<Json> lines, int index, {required bool start}) {
+  final s = lines[index]['start_ms'] as int;
+  final e = lines[index]['end_ms'] as int;
+  final minimum = (e - s).clamp(1, 100);
+  if (start) {
+    var previous = 0;
+    for (var i = 0; i < index; i++) {
+      previous = math.max(previous, lines[i]['end_ms'] as int);
+    }
+    final last = math.max(0, e - minimum);
+    return (minMs: math.min(previous, last), maxMs: last);
+  }
+  final next = index + 1 < lines.length ? lines[index + 1]['start_ms'] as int : null;
+  final first = s + minimum;
+  return (minMs: first, maxMs: next == null ? null : math.max(first, next));
+}
+
 /// A slot with no photo (left by a removed photo or a lyric line not filled yet).
 bool isEmptyScene(Json scene) => ((scene['cells'] as List?) ?? const []).every((c) => (c as Json)['media'] == null);
 

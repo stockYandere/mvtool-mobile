@@ -862,12 +862,26 @@ impl Engine {
                     Ok(Value::Null)
                 })
             }
+            "set_photo_look" => {
+                let index: usize = arg(cmd, "scene")?;
+                let cell: usize = arg(cmd, "cell")?;
+                let look: mv_core::Look = arg(cmd, "look")?;
+                self.edit(cmd, |p| {
+                    let scene = p.scenes.get_mut(index).ok_or("장면이 없습니다")?;
+                    let target = scene.cells.get_mut(cell).filter(|c| c.media.is_some()).ok_or("사진이 없습니다")?;
+                    target.look = Some(look);
+                    Ok(Value::Null)
+                })
+            }
             "set_all_looks" => {
                 let look: mv_core::Look = arg(cmd, "look")?;
                 self.edit(cmd, |p| {
                     p.settings.look = look;
                     for s in &mut p.scenes {
                         s.look = None;
+                        for cell in &mut s.cells {
+                            cell.look = None;
+                        }
                     }
                     Ok(Value::Null)
                 })
@@ -1217,6 +1231,30 @@ mod tests {
         e.replace(serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap());
         assert_eq!(e.project().scenes[0].cells[0].fit, Fit::Contain);
         assert_eq!(e.project().scenes[0].cells[0].zoom, 1.25);
+    }
+
+    #[test]
+    fn independent_photo_looks_survive_save_undo_and_timed_layout() {
+        let e = Engine::default();
+        run(&e, json!({"op":"new","width":90,"height":160}));
+        run(&e, json!({"op":"add_images","paths":["/a.png","/b.png","/a.png"]}));
+        let original = e.project();
+        run(&e, json!({"op":"set_photo_look","scene":1,"cell":0,"look":{"filter":"Mono","brightness":0.25}}));
+        let edited = e.project();
+        assert_eq!(edited.scenes[0], original.scenes[0]);
+        assert_eq!(edited.scenes[2], original.scenes[2]);
+        assert_eq!(edited.settings.look, original.settings.look);
+        assert_eq!(edited.scenes[1].cells[0].look.unwrap().brightness, 0.25);
+        run(&e, json!({"op":"undo"}));
+        assert_eq!(e.project(), original);
+        e.replace(mv_core::io::from_json(&mv_core::io::to_json(&edited)).unwrap());
+        assert_eq!(e.project(), edited);
+        run(&e, json!({"op":"timed_layout","start":0,"end":1,"template":"Columns2","reverse_positions":true}));
+        let grouped = e.project();
+        assert_eq!(grouped.scenes[0].cells[0].look, edited.scenes[1].cells[0].look);
+        assert_eq!(grouped.scenes[0].cells[1].look, None);
+        run(&e, json!({"op":"set_all_looks","look":{"filter":"Warm"}}));
+        assert!(e.project().scenes.iter().flat_map(|s| &s.cells).all(|c| c.look.is_none()));
     }
 
     #[test]

@@ -121,6 +121,9 @@ pub(super) fn timed(p: &mut Project, cmd: &Value) -> Result<usize, String> {
     scene.fade_out_photo_only = p.scenes[end].fade_out_photo_only;
     for source in selected {
         let mut cell = source.cells.iter().find(|c| c.media.is_some()).unwrap().clone();
+        if cell.look.is_none() && source.look != scene.look {
+            cell.look = Some(source.look.unwrap_or(p.settings.look));
+        }
         cell.full_frame = false;
         cell.entrance_order = scene.cells.len() as u32;
         cell.entrance = Some(mv_core::CellEntrance { start_ms: Some(scene.duration_ms as i64), fade_ms: Some(0) });

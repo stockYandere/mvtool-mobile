@@ -277,6 +277,10 @@ impl CellEntrance {
 #[serde(default)]
 pub struct Cell {
     pub media: Option<MediaId>,
+    /// Override for this occurrence of a photo, independent of the source file.
+    /// Missing values inherit the existing scene or project look.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<Look>,
     /// None preserves instant visibility for existing projects.
     pub entrance: Option<CellEntrance>,
     pub entrance_order: u32,
@@ -302,6 +306,7 @@ impl Default for Cell {
     fn default() -> Self {
         Cell {
             media: None,
+            look: None,
             entrance: None,
             entrance_order: 0,
             full_frame: false,

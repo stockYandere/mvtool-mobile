@@ -365,7 +365,7 @@ class Tools {
     if (t != null) await _run('set_all_transitions', {'transition': t});
   }
 
-  Future<void> lookAll() => editLook(context, c, null);
+  Future<void> currentPhotoLook() => editLook(context, c, null);
 
   Future<void> frameSettings() async {
     await showModalBottomSheet<void>(
@@ -1028,21 +1028,18 @@ class Tools {
     if (t != null) await _editLyrics((l) => l[i]['text'] = t);
   }
 
-  Future<void> lyricStartHere() async {
-    final i = c.lyric;
-    if (i == null) return;
-    await _editLyrics((l) {
-      l[i]['start_ms'] = c.playhead.value;
-      if ((l[i]['end_ms'] as int) <= c.playhead.value) l[i]['end_ms'] = c.playhead.value + 1000;
-    });
-  }
+  Future<void> lyricStartHere() => _setLyricEdge(start: true);
+  Future<void> lyricEndHere() => _setLyricEdge(start: false);
 
-  Future<void> lyricEndHere() async {
+  Future<void> _setLyricEdge({required bool start}) async {
     final i = c.lyric;
     if (i == null) return;
-    final start = c.project.lyrics[i]['start_ms'] as int;
-    if (c.playhead.value <= start) return;
-    await _editLyrics((l) => l[i]['end_ms'] = c.playhead.value);
+    final lines = c.project.lyrics;
+    final limits = lyricEdgeLimits(lines, i, start: start);
+    final at = c.playhead.value;
+    final time = at < limits.minMs ? limits.minMs : at.clamp(limits.minMs, limits.maxMs ?? at);
+    final key = start ? 'start_ms' : 'end_ms';
+    if (time != lines[i][key]) await _editLyrics((l) => l[i][key] = time);
   }
 
   Future<void> deleteLyric() async {
@@ -1166,7 +1163,7 @@ class Tools {
           ToolItem(ToolCode.order, () => openPhotoOrder(context, c), enabled: c.project.scenes.isNotEmpty),
           ToolItem(ToolCode.text, addText),
           ToolItem(ToolCode.sticker, addSticker),
-          ToolItem(ToolCode.look, lookAll),
+          ToolItem(ToolCode.look, currentPhotoLook, enabled: c.project.scenes.any((s) => !isEmptyScene(s))),
           ToolItem(ToolCode.transitions, transitionsAll, enabled: c.project.scenes.length > 1),
           ToolItem(ToolCode.frame, frameSettings),
           ToolItem(ToolCode.mainStyle, subtitleStyle),
@@ -1633,57 +1630,131 @@ Future<void> showSliderSheet(
   );
 }
 
-/// Colour look of scenes [scene]..[last] (one scene without [last]) or of the whole project (null).
+/// Each position is a separate edit target, including repeated uses of one file.
+typedef _PhotoPosition = ({int scene, int cell});
+
 Future<void> editLook(BuildContext context, EditorController c, int? scene, [int? last]) async {
-  await c.checkpoint();
-  if (!context.mounted) return;
+  final project = c.project;
+  final current = scene ?? project.sceneAt(c.playhead.value);
+  final photos = <_PhotoPosition>[];
+  for (var i = last == null ? 0 : scene!; i < project.scenes.length && (last == null || i <= last); i++) {
+    final cells = project.scenes[i]['cells'] as List;
+    for (var k = 0; k < cells.length; k++) {
+      if (cells[k]['media'] != null) photos.add((scene: i, cell: k));
+    }
+  }
+  if (photos.isEmpty || current == null) {
+    toast(context, '먼저 사진을 넣어 주세요');
+    return;
+  }
+  if (c.playing) c.pause();
+  final selected = c.sel == Sel.scene ? c.cell : null;
+  var initial = photos.indexWhere((p) => p.scene == current && p.cell == selected);
+  if (initial < 0) initial = photos.indexWhere((p) => p.scene >= current);
+  if (initial < 0) initial = photos.length - 1;
+  _showPhoto(c, photos[initial]);
   await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    builder: (_) => _LookSheet(c: c, scene: scene, last: last ?? scene),
+    builder: (_) => _LookSheet(c: c, photos: photos, initial: initial, range: last == null ? null : (scene!, last)),
   );
 }
 
+void _showPhoto(EditorController c, _PhotoPosition p) {
+  final s = c.project.scenes[p.scene];
+  final cell = s['cells'][p.cell] as Json;
+  final start = c.project.sceneStart(p.scene);
+  final duration = s['duration_ms'] as int;
+  final entry = (cell['entrance']?['start_ms'] as int? ?? 0).clamp(0, duration - 1);
+  final local = c.playhead.value - start;
+  if (local < entry || local >= duration || (local == entry && (entry > 0 || (s['fade_in_ms'] ?? 0) != 0))) {
+    c.seek(start + entry + (duration - entry) ~/ 2);
+  }
+  if (c.sel == Sel.scene) c.select(Sel.scene, scene: p.scene, cell: p.cell);
+}
+
 class _LookSheet extends StatefulWidget {
-  const _LookSheet({required this.c, required this.scene, required this.last});
+  const _LookSheet({required this.c, required this.photos, required this.initial, required this.range});
   final EditorController c;
-  final int? scene;
-  final int? last;
+  final List<_PhotoPosition> photos;
+  final int initial;
+  final (int, int)? range;
 
   @override
   State<_LookSheet> createState() => _LookSheetState();
 }
 
 class _LookSheetState extends State<_LookSheet> {
+  late int index;
   late Json look;
-  bool _sending = false;
-  bool _again = false;
-
-  EditorController get c => widget.c;
+  final _drafts = <int, Json>{};
+  final _pending = <int, Json>{};
+  Future<void>? _sending;
+  int? _lastSent;
+  late final EditorController c = widget.c;
+  late final List<_PhotoPosition> photos = widget.photos;
 
   @override
   void initState() {
     super.initState();
-    final own = widget.scene == null ? null : c.project.scenes[widget.scene!]['look'] as Json?;
-    look = copyJson(own ?? c.project.settings['look'] as Json);
+    index = widget.initial;
+    look = _read(index);
   }
 
-  Future<void> _send() async {
-    if (_sending) {
-      _again = true;
-      return;
+  Json _read(int i) {
+    final p = photos[i];
+    final s = c.project.scenes[p.scene];
+    return copyJson(_drafts[i] ?? (s['cells'][p.cell]['look'] ?? s['look'] ?? c.project.settings['look']) as Json);
+  }
+
+  void _move(int to) {
+    _showPhoto(c, photos[to]);
+    setState(() {
+      index = to;
+      look = _read(to);
+    });
+  }
+
+  // Coalesce sliders per photo. A late reply must never write to a new target.
+  void _send() {
+    _drafts[index] = copyJson(look);
+    _pending[index] = _drafts[index]!;
+    _sending ??= _flush();
+  }
+
+  Future<void> _flush() async {
+    while (_pending.isNotEmpty) {
+      final i = _pending.keys.first;
+      final p = photos[i];
+      final value = _pending.remove(i)!;
+      await c.tryRun('set_photo_look', {'scene': p.scene, 'cell': p.cell, 'look': value, 'history': _lastSent != i}, (message) {
+        if (mounted) toast(context, message);
+      });
+      _lastSent = i;
     }
-    _sending = true;
-    do {
-      _again = false;
-      if (widget.scene == null) {
-        await c.tryRun('set_all_looks', {'look': look, 'history': false});
-      } else {
-        final scenes = [for (var i = widget.scene!; i <= widget.last!; i++) copyJson(c.project.scenes[i])..['look'] = copyJson(look)];
-        await c.tryRun('set_scenes', {'from': widget.scene, 'scenes': scenes, 'history': false});
+    _sending = null;
+  }
+
+  Future<void> _applyGroup() async {
+    final range = widget.range;
+    final value = copyJson(look);
+    await _sending;
+    if (!mounted) return;
+    if (range == null) {
+      await c.tryRun('set_all_looks', {'look': value});
+    } else {
+      final scenes = <Json>[];
+      for (var i = range.$1; i <= range.$2; i++) {
+        final s = copyJson(c.project.scenes[i]);
+        s['look'] = value;
+        for (final cell in (s['cells'] as List).cast<Json>()) {
+          cell.remove('look');
+        }
+        scenes.add(s);
       }
-    } while (_again);
-    _sending = false;
+      await c.tryRun('set_scenes', {'from': range.$1, 'scenes': scenes});
+    }
+    if (mounted) Navigator.pop(context);
   }
 
   void _set(String key, Object value) {
@@ -1708,12 +1779,22 @@ class _LookSheetState extends State<_LookSheet> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            _SheetTitle(
-              widget.scene == null
-                  ? '필터 · 모든 장면'
-                  : widget.last == widget.scene
-                  ? '필터 · 이 장면'
-                  : '필터 · 선택한 ${widget.last! - widget.scene! + 1}개 장면',
+            Row(
+              children: [
+                IconButton(
+                  tooltip: '이전 사진',
+                  onPressed: index > 0 ? () => _move(index - 1) : null,
+                  icon: const Icon(Icons.chevron_left),
+                ),
+                Expanded(
+                  child: Text('사진 ${index + 1} / ${photos.length} · 개별 필터', textAlign: TextAlign.center, style: const TextStyle(fontSize: 15)),
+                ),
+                IconButton(
+                  tooltip: '다음 사진',
+                  onPressed: index + 1 < photos.length ? () => _move(index + 1) : null,
+                  icon: const Icon(Icons.chevron_right),
+                ),
+              ],
             ),
             SizedBox(
               height: 40,
@@ -1743,15 +1824,18 @@ class _LookSheetState extends State<_LookSheet> {
                   child: const Text('초기화'),
                 ),
                 const Spacer(),
-                if (widget.scene != null)
+                if (photos.length > 1)
                   TextButton(
-                    onPressed: () async {
-                      await c.tryRun('set_all_looks', {'look': look, 'history': false});
-                      if (context.mounted) Navigator.pop(context);
-                    },
-                    child: const Text('모든 장면에 적용'),
+                    onPressed: _applyGroup,
+                    child: Text(widget.range == null ? '모든 장면에 적용' : '선택한 사진에 적용'),
                   ),
-                FilledButton(onPressed: () => Navigator.pop(context), child: const Text('완료')),
+                FilledButton(
+                  onPressed: () async {
+                    await _sending;
+                    if (context.mounted) Navigator.pop(context);
+                  },
+                  child: const Text('완료'),
+                ),
               ],
             ),
           ],

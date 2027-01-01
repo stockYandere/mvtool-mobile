@@ -517,8 +517,9 @@ class _TimelineState extends State<Timeline> {
       final (s, e) = (line['start_ms'] as int, line['end_ms'] as int);
       _mode = _handleAt(p.dx, s, e, _Mode.lyricStart, _Mode.lyricEnd);
       anchor = _mode == _Mode.lyricEnd ? e : s;
-      if (_mode == _Mode.lyricEnd) _minMs = s + 100;
-      if (_mode == _Mode.lyricStart) _maxMs = e - 100;
+      final limits = lyricEdgeLimits(project.lyrics, _editIndex, start: _mode == _Mode.lyricStart);
+      _minMs = limits.minMs;
+      _maxMs = limits.maxMs;
     } else if (c.sel == Sel.audio && y >= _audioTop && y < _audioTop + _audioH) {
       final r = project.audioRange();
       final parts = project.audioParts();
@@ -625,8 +626,7 @@ class _TimelineState extends State<Timeline> {
         if (_mode == _Mode.overlayMove) o['end_ms'] = t + _length;
         _throttle.send('set_overlay', {'overlay': o});
       case _Mode.lyricStart || _Mode.lyricEnd:
-        // The engine sorts lines after each edit. Keep targeting the original
-        // line even when its start crosses a neighbour during this drag.
+        // Apply every drag update against the same immutable cue snapshot.
         final lyrics = [for (final l in _dragProject.lyrics) copyJson(l)];
         lyrics[_editIndex][_mode == _Mode.lyricEnd ? 'end_ms' : 'start_ms'] = t;
         _throttle.send('set_lyrics', {'lyrics': lyrics});

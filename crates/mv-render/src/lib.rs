@@ -393,19 +393,22 @@ impl Renderer {
         if alpha <= 0.0 {
             return;
         }
-        let look = scene.look.unwrap_or(project.settings.look);
-        if alpha < 1.0 || !look.is_neutral() {
+        let inherited = scene.look.unwrap_or(project.settings.look);
+        let individual = scene.cells.iter().any(|c| c.media.is_some() && c.look.is_some());
+        let photo_default = individual.then_some(inherited);
+        let whole_look = !individual && !inherited.is_neutral();
+        if alpha < 1.0 || whole_look {
             // Draw as one layer: fades don't darken what's below, and the look
             // colours only this scene (also during transitions).
             let mut layer = Pixmap::new(target.width(), target.height()).expect("same size");
-            self.draw_scene_raw(project, images, scene, scene_index, local_ms, &mut layer, dx, dy, quality);
-            if !look.is_neutral() {
-                apply_look(&mut layer, &look);
+            self.draw_scene_raw(project, images, scene, scene_index, local_ms, &mut layer, dx, dy, quality, photo_default);
+            if whole_look {
+                apply_look(&mut layer, &inherited);
             }
             let paint = PixmapPaint { opacity: alpha, ..PixmapPaint::default() };
             target.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), None);
         } else {
-            self.draw_scene_raw(project, images, scene, scene_index, local_ms, target, dx, dy, quality);
+            self.draw_scene_raw(project, images, scene, scene_index, local_ms, target, dx, dy, quality, photo_default);
         }
     }
 
@@ -421,9 +424,18 @@ impl Renderer {
         dx: f32,
         dy: f32,
         quality: Quality,
+        photo_default: Option<mv_core::Look>,
     ) {
         let (w, h) = (target.width() as f32, target.height() as f32);
-        let bg = project.settings.background;
+        let mut bg = project.settings.background;
+        if let Some(base) = photo_default.filter(|l| !l.is_neutral()) {
+            // The surrounding bars and gaps keep their original scene colour.
+            let mut pixel = Pixmap::new(1, 1).unwrap();
+            pixel.fill(tiny_skia::Color::from_rgba8(bg.0, bg.1, bg.2, 255));
+            apply_look(&mut pixel, &base);
+            let p = pixel.data();
+            bg = mv_core::Rgba(p[0], p[1], p[2], bg.3);
+        }
         if let Some(r) = Rect::from_xywh(dx, dy, w, h) {
             target.fill_rect(r, &text::paint(bg, 1.0), Transform::identity(), None);
         }
@@ -460,8 +472,11 @@ impl Renderer {
                 _ => FilterQuality::Bilinear,
             };
             let transform = cell_transform(&pl, cell.rotate, img.width() as f32, img.height() as f32).post_translate(dx, dy);
-            let pattern = Pattern::new(img.as_ref().as_ref(), SpreadMode::Pad, filter, opacity, transform);
-            let paint = Paint { shader: pattern, anti_alias: false, ..Paint::default() };
+            let paint_at = |t| Paint {
+                shader: Pattern::new(img.as_ref().as_ref(), SpreadMode::Pad, filter, opacity, t),
+                anti_alias: false,
+                ..Paint::default()
+            };
             // Pad samples the edge pixels outside the image. Limit painting to
             // the image bounds as well as the cell so Contain leaves real gaps.
             let Some(bounds) = Rect::from_xywh(rect.x + dx, rect.y + dy, rect.w, rect.h) else { continue };
@@ -481,7 +496,23 @@ impl Renderer {
                 mask.fill_path(&path, tiny_skia::FillRule::Winding, !cell.full_frame, Transform::identity());
                 mask
             });
-            target.fill_rect(visible, &paint, Transform::identity(), mask.as_ref());
+            if let Some(look) = cell.look.or(photo_default).filter(|l| !l.is_neutral()) {
+                // Colour only the visible photo, before compositing through its
+                // mask. Never modify the decoded image shared by other shots.
+                let x = visible.left().floor().max(0.0);
+                let y = visible.top().floor().max(0.0);
+                let width = (visible.right().ceil().min(w) - x) as u32;
+                let height = (visible.bottom().ceil().min(h) - y) as u32;
+                let Some(mut layer) = Pixmap::new(width, height) else { continue };
+                let Some(area) = Rect::from_xywh(visible.left() - x, visible.top() - y, visible.width(), visible.height()) else {
+                    continue;
+                };
+                layer.fill_rect(area, &paint_at(transform.post_translate(-x, -y)), Transform::identity(), None);
+                apply_look(&mut layer, &look);
+                target.draw_pixmap(x as i32, y as i32, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), mask.as_ref());
+            } else {
+                target.fill_rect(visible, &paint_at(transform), Transform::identity(), mask.as_ref());
+            }
         }
         // Custom region boundaries keep their drawn shape. Gap is a stroke of
         // the scene background, drawn after all photos so shared edges match.
@@ -564,6 +595,32 @@ mod tests {
         let (a1, fx1) = animate(TextAnim::Pop, 1000, 5000, 0, 0, 2000);
         assert!(a1 == 1.0 && (fx1.scale - 1.0).abs() < 1e-3);
         assert_eq!(animate(TextAnim::None, 1000, 5000, 300, 0, 1000).0, 1.0);
+    }
+
+    #[test]
+    fn photo_looks_are_local_even_when_one_file_is_reused() {
+        let mut p = Project::new(80, 40);
+        let a = p.add_media("a", "a", MediaKind::Image, None);
+        p.insert_images(0, &[a, a], Template::Columns2);
+        p.insert_images(1, &[a], Template::Single);
+        let mono = mv_core::Look { filter: mv_core::Filter::Mono, ..Default::default() };
+        let cache = ImageCache::new(100);
+        cache.insert(a, solid(4, 4, (220, 30, 30)));
+        let r = Renderer::new();
+        for q in [Quality::Fast, Quality::High] {
+            for (base, own) in [(None, mono), (Some(mono), mv_core::Look::default())] {
+                p.scenes[0].look = base;
+                p.scenes[0].cells[1].look = Some(own);
+                let f = r.frame(&p, &cache, 100, 80, 40, q);
+                for (x, gray) in [(20, base.is_some()), (60, base.is_none())] {
+                    let (red, green, _) = px(&f, x, 20);
+                    assert!(red > 0);
+                    assert_eq!(red == green, gray);
+                }
+                let other = r.frame(&p, &cache, p.scene_start_ms(1) + 1000, 80, 40, q);
+                assert_eq!(px(&other, 40, 20), (220, 30, 30));
+            }
+        }
     }
 
     #[test]
