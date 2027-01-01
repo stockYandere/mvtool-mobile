@@ -2,14 +2,21 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import 'platform.dart';
 import 'update_center.dart';
 import 'update_release.dart';
 
 final _updates = UpdateCenter(UpdateService());
 
-void checkAtLaunch() {
-  if (Native.android) unawaited(_updates.refresh());
+/// Called once from the home screen. Manual refreshes and installer returns
+/// must never start a second installation.
+Future<void> checkAtLaunch(BuildContext context, {required bool Function() canPrompt, UpdateCenter? center}) async {
+  final c = center ?? _updates;
+  if (c.busy) return;
+  await c.refresh();
+  if (!context.mounted || c.busy || c.available.isEmpty) return;
+  if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed || !canPrompt()) return;
+  if (ModalRoute.isCurrentOf(context) != true) return;
+  _show(context, c, null);
 }
 
 // This existing shortcut is deliberately limited to MVTool in the editor.

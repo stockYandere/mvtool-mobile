@@ -157,6 +157,55 @@ void main() {
     expect(service.calls, [tool]);
     expect(c.available.keys, unorderedEquals([pocket, board]));
   });
+  Future<void> launch(WidgetTester tester, {bool Function()? canPrompt}) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: LinkedUpdates(center: c))));
+    final home = tester.element(find.byType(LinkedUpdates));
+    unawaited(checkAtLaunch(home, center: c, canPrompt: canPrompt ?? () => true));
+    await tester.pumpAndSettle();
+  }
+
+  for (final target in LinkedApp.values) {
+    testWidgets('launch starts a single ${target.label} update without tapping', (tester) async {
+      service.upToDate.addAll(LinkedApp.values.where((app) => app != target));
+      service.wait = Completer();
+      await launch(tester);
+      expect(find.text('연계 앱 업데이트'), findsOneWidget);
+      expect(find.textContaining('35%'), findsOneWidget);
+      expect(service.lookups, unorderedEquals(LinkedApp.values));
+      expect(service.calls, [target]);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      service.wait!.complete();
+      await tester.pumpAndSettle();
+      expect(service.calls, [target]);
+      expect(service.permissions, 1);
+      await tester.tap(find.text('닫기'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
+  testWidgets('no launch dialog for current, missing or unreachable apps', (tester) async {
+    service.upToDate.add(tool);
+    service.installed.remove(board);
+    service.offline = pocket;
+    await launch(tester);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(service.permissions, 0);
+    expect(service.calls, isEmpty);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('starting a project during the launch check leaves updates available for later', (tester) async {
+    await launch(tester, canPrompt: () => false);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('3개'), findsOneWidget);
+    expect(service.permissions, 0);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('one home tap waits for each result and updates the host last', (tester) async {
     await tester.binding.setSurfaceSize(const Size(340, 620));
     addTearDown(() => tester.binding.setSurfaceSize(null));

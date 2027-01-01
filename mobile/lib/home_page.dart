@@ -85,10 +85,20 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     _arrivals = Native.framesReady.listen((_) => _receive());
-    _load().then((_) {
-      if (mounted) _receive();
-    });
-    checkAtLaunch();
+    unawaited(_start());
+  }
+
+  bool _startedProject = false;
+
+  Future<void> _start() async {
+    await _load();
+    if (!mounted) return;
+    await _receive();
+    if (!mounted || !Native.android) return;
+    await checkAtLaunch(
+      context,
+      canPrompt: () => !_startedProject && !_importing && _chosen.isEmpty && !_exitWindow.isRunning,
+    );
   }
 
   late final StreamSubscription<void> _arrivals;
@@ -152,6 +162,7 @@ class _HomePageState extends State<HomePage> {
     try {
       final pending = await Native.pendingFrames();
       if (pending == null || !mounted) return;
+      _startedProject = true;
       final id = pending['id'] as String? ?? '';
       List<Json>? cues;
       (String, int, int)? aspect;
@@ -296,6 +307,7 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _music([Directory? existing]) async {
     if (_root == null || _openingMusic) return;
+    _startedProject = true;
     _openingMusic = true;
     _exitWindow.stop();
     _exitWindow.reset();
@@ -328,6 +340,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _open(Directory dir) async {
+    _startedProject = true;
     await Native.saveSetting('last_project', dir.path);
     final c = await EditorController.open(widget.engine, dir);
     if (!mounted) return;
@@ -409,6 +422,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _create() async {
+    _startedProject = true;
     final aspect = await _pickAspect();
     if (aspect == null || !mounted || _root == null) return;
     final dir = Directory('${_root!.path}/${DateTime.now().millisecondsSinceEpoch}')..createSync(recursive: true);
