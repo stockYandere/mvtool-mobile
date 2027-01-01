@@ -8,12 +8,21 @@ import '../drag_select.dart';
 import '../platform.dart';
 import '../theme.dart';
 
-Future<List<Picked>> pickPhotos(BuildContext context, {bool multiple = true, String title = '사진 선택', int? requiredCount, int? maxCount}) async {
+Future<List<Picked>> pickPhotos(
+  BuildContext context, {
+  bool multiple = true,
+  String title = '사진 선택',
+  int? requiredCount,
+  int? maxCount,
+  int? columnSlots,
+  ValueChanged<bool>? onColumnMode,
+}) async {
   final photos = await Navigator.of(context).push<List<Picked>>(
     PageRouteBuilder(
       transitionDuration: Duration.zero,
       reverseTransitionDuration: Duration.zero,
-      pageBuilder: (_, _, _) => PhotoPicker(title: title, requiredCount: multiple ? requiredCount : 1, maxCount: maxCount),
+      pageBuilder: (_, _, _) =>
+          PhotoPicker(title: title, requiredCount: multiple ? requiredCount : 1, maxCount: maxCount, columnSlots: columnSlots, onColumnMode: onColumnMode),
     ),
   );
   return photos ?? const [];
@@ -22,7 +31,9 @@ Future<List<Picked>> pickPhotos(BuildContext context, {bool multiple = true, Str
 /// A page is always 80 items. Selection order is independent of album,
 /// sort direction and page, so it also determines SRT numbering.
 class PhotoPicker extends StatefulWidget {
-  const PhotoPicker({super.key, required this.title, this.requiredCount, this.maxCount});
+  const PhotoPicker({super.key, required this.title, this.requiredCount, this.maxCount, this.columnSlots, this.onColumnMode});
+  final int? columnSlots;
+  final ValueChanged<bool>? onColumnMode;
   final String title;
   final int? requiredCount;
   final int? maxCount;
@@ -42,7 +53,20 @@ class _PhotoPickerState extends State<PhotoPicker> {
   bool removing = false, loading = true, importing = false, partial = false, oldest = false;
   String? error;
   int get pages => math.max(1, (items.length + size - 1) ~/ size);
-  int? get limit => widget.requiredCount ?? widget.maxCount;
+  bool columnMode = true;
+  int? get limit {
+    final slots = widget.columnSlots;
+    if (columnMode && slots != null) return slots < 0 ? null : slots;
+    return widget.requiredCount ?? widget.maxCount;
+  }
+
+  void _selectAlbum() {
+    final all = {...selected, ...items};
+    final max = limit;
+    setState(() => selected = max == null ? all.toList() : all.take(max).toList());
+    if (max != null && all.length > max) toast(context, '빈칸 수에 맞춰 선택 순서대로 $max장까지 골랐어요.');
+  }
+
   bool get single => widget.requiredCount == 1;
 
   @override
@@ -110,6 +134,18 @@ class _PhotoPickerState extends State<PhotoPicker> {
     } finally {
       if (mounted) setState(() => importing = false);
     }
+  }
+
+  void _mode(bool column) {
+    if (column == columnMode) return;
+    setState(() {
+      columnMode = column;
+      if (limit != null && selected.length > limit!) {
+        selected = selected.take(limit!).toList();
+        toast(context, '넣을 수 있는 ${limit!}장까지만 선택했어요.');
+      }
+    });
+    widget.onColumnMode?.call(column);
   }
 
   void _range(List<String> shown, int start, int end) {
@@ -194,6 +230,30 @@ class _PhotoPickerState extends State<PhotoPicker> {
                         if (partial) IconButton(tooltip: '허용한 사진만 표시 · 권한 설정', onPressed: Native.openSettings, icon: const Icon(Icons.lock_outline)),
                       ],
                     ),
+                    if (widget.columnSlots != null)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ChoiceChip(
+                              label: Text(
+                                widget.columnSlots == -1 ? '같은 칸 · 장면 생성' : '같은 칸 · 빈 곳 ${widget.columnSlots}개',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                              showCheckmark: false,
+                              selected: columnMode,
+                              onSelected: (_) => _mode(true),
+                            ),
+                          ),
+                          Expanded(
+                            child: ChoiceChip(
+                              label: const Text('이 장면부터 채우기', style: TextStyle(fontSize: 12)),
+                              showCheckmark: false,
+                              selected: !columnMode,
+                              onSelected: (_) => _mode(false),
+                            ),
+                          ),
+                        ],
+                      ),
                     if (error != null)
                       Expanded(
                         child: Center(
@@ -246,13 +306,24 @@ class _PhotoPickerState extends State<PhotoPicker> {
                               icon: const Icon(Icons.chevron_right),
                             ),
                             if (!single)
-                              TextButton(
-                                onPressed: () {
-                                  base = List.of(selected);
-                                  removing = shown.every(selected.contains);
-                                  _range(shown, 0, shown.length - 1);
-                                },
-                                child: Text(shown.every(selected.contains) ? '이 페이지 해제' : '이 페이지 선택'),
+                              Flexible(
+                                child: TextButton(
+                                  style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 4)),
+                                  onPressed: _selectAlbum,
+                                  child: const FittedBox(child: Text('전체 선택')),
+                                ),
+                              ),
+                            if (!single)
+                              Flexible(
+                                child: TextButton(
+                                  style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 4)),
+                                  onPressed: () {
+                                    base = List.of(selected);
+                                    removing = shown.every(selected.contains);
+                                    _range(shown, 0, shown.length - 1);
+                                  },
+                                  child: FittedBox(child: Text(shown.every(selected.contains) ? '이 페이지 해제' : '이 페이지 선택')),
+                                ),
                               ),
                           ],
                         ),

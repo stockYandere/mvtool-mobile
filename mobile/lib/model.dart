@@ -9,6 +9,10 @@ const templates = <String, String>{
   'Single': '1칸',
   'Columns2': '2칸 좌우',
   'Rows2': '2칸 위아래',
+  'DiagonalLeft': '좌대각',
+  'DiagonalRight': '우대각',
+  'SlantLeft': '좌기울기',
+  'SlantRight': '우기울기',
   'Columns3': '3칸 좌우',
   'Rows3': '3칸 위아래',
   'BigLeft3': '큰 왼쪽 + 2',
@@ -17,10 +21,66 @@ const templates = <String, String>{
   'Grid6': '6칸',
 };
 
-const templateCells = <String, int>{'Single': 1, 'Columns2': 2, 'Rows2': 2, 'Columns3': 3, 'Rows3': 3, 'BigLeft3': 3, 'BigTop3': 3, 'Grid4': 4, 'Grid6': 6};
+const templateCells = <String, int>{
+  'Single': 1,
+  'Columns2': 2,
+  'Rows2': 2,
+  'DiagonalLeft': 2,
+  'DiagonalRight': 2,
+  'SlantLeft': 2,
+  'SlantRight': 2,
+  'Columns3': 3,
+  'Rows3': 3,
+  'BigLeft3': 3,
+  'BigTop3': 3,
+  'Grid4': 4,
+  'Grid6': 6,
+};
+
+// Cell zero is always on the left. Use the same points for the picker,
+// saved masks, preview hit testing and export.
+const splitEdges = <String, (double, double)>{'DiagonalLeft': (0, 1), 'DiagonalRight': (1, 0), 'SlantLeft': (.35, .65), 'SlantRight': (.65, .35)};
+
+List<List<List<double>>> splitPolygons(String key) {
+  final (top, bottom) = splitEdges[key]!;
+  return [
+    [
+      if (top > 0) [0, 0],
+      [top, 0],
+      [bottom, 1],
+      if (bottom > 0) [0, 1],
+    ],
+    [
+      [top, 0],
+      if (top < 1) [1, 0],
+      if (bottom < 1) [1, 1],
+      [bottom, 1],
+    ],
+  ];
+}
+
+Json layoutArgs(String key) {
+  if (!splitEdges.containsKey(key)) return {'template': key};
+  return {
+    'template': 'Columns2',
+    'regions': [
+      for (final poly in splitPolygons(key))
+        [
+          for (final p in poly) {'x': p[0], 'y': p[1]},
+        ],
+    ],
+  };
+}
 
 /// Normalized cell rectangles `[x, y, w, h]` of a template (divider at [ratio]).
 List<List<double>> templateRects(String t, [double ratio = 0.5]) {
+  if (splitEdges.containsKey(t)) {
+    final (a, b) = splitEdges[t]!;
+    return [
+      [0, 0, math.max(a, b), 1],
+      [math.min(a, b), 0, 1 - math.min(a, b), 1],
+    ];
+  }
   final r = ratio.clamp(0.1, 0.9);
   const third = 1 / 3;
   switch (t) {
@@ -269,6 +329,7 @@ Object? _copy(Object? v) => switch (v) {
 /// Scene polygons in normalized coordinates. Fixed layouts remain compatible.
 List<List<List<double>>> sceneRegions(Json scene) {
   final custom = scene['regions'] as List?;
+  if ((custom == null || custom.isEmpty) && splitEdges.containsKey(scene['template'])) return splitPolygons(scene['template'] as String);
   if (custom != null && custom.isNotEmpty) {
     return [
       for (final polygon in custom)

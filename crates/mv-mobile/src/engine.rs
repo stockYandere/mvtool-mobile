@@ -14,6 +14,8 @@ use tiny_skia::Pixmap;
 
 use crate::audio;
 
+mod layout;
+
 /// Longest side preview pictures are kept at.
 const PREVIEW_SIDE: u32 = 1080;
 /// Pictures used this far around the previewed time stay loaded.
@@ -185,6 +187,8 @@ impl Engine {
                         | "tray_insert"
                         | "tray_fill"
                         | "fill_cells"
+                        | "fill_column"
+                        | "repeat_layout"
                         | "fill_from_next"
                         | "remove_scenes"
                         | "move_scene"
@@ -298,6 +302,10 @@ impl Engine {
                 let peaks: Vec<u8> = song.data.peaks(50).iter().map(|p| (p.clamp(0.0, 1.0) * 255.0) as u8).collect();
                 Ok(json!({ "duration_ms": song.data.duration_ms(), "peaks": peaks, "bucket_ms": 50 }))
             }
+            "column_slots" => {
+                let slots = layout::vacancies(&self.project(), arg(cmd, "scene")?, arg(cmd, "cell")?)?;
+                Ok(json!({"result": slots.map_or(-1, |v| v.len() as i64)}))
+            }
             "hit" => self.hit(cmd),
             "overlay_rect" => {
                 let project = self.project();
@@ -367,6 +375,8 @@ impl Engine {
                     Ok(json!([range.start, range.end]))
                 })
             }
+            "repeat_layout" => self.edit(cmd, |p| Ok(json!(layout::repeat(p, cmd)?))),
+            "fill_column" => self.edit(cmd, |p| Ok(json!(layout::fill(p, cmd)?))),
             "draw_split" => {
                 let (scene, cell): (usize, usize) = (arg(cmd, "scene")?, arg(cmd, "cell")?);
                 let stroke: Vec<mv_core::Point> = arg(cmd, "stroke")?;
@@ -388,9 +398,11 @@ impl Engine {
                 })
             }
             "regroup_range" => {
-                let (start, end, template): (usize, usize, Template) = (arg(cmd, "start")?, arg(cmd, "end")?, arg(cmd, "template")?);
+                let (start, end): (usize, usize) = (arg(cmd, "start")?, arg(cmd, "end")?);
+                let layout = layout::Layout::read(cmd)?;
                 self.edit(cmd, |p| {
-                    let r = p.regroup_range(start.min(end), start.max(end), template);
+                    let r = p.regroup_range(start.min(end), start.max(end), layout.template);
+                    layout.clip(&mut p.scenes[r.clone()]);
                     Ok(json!([r.start, r.end]))
                 })
             }
@@ -562,6 +574,7 @@ impl Engine {
                         return Ok(json!(p.fill_slot(index, &ids)?.len() - 1));
                     }
                     let (template, duration) = (scene.template, scene.duration_ms);
+                    let regions = scene.regions.clone();
                     let count = scene.cell_count();
                     let empty = |k: usize| scene.cells.get(k).is_none_or(|c| c.media.is_none());
                     let mut targets: Vec<usize> = (first..count).take(1).collect();
@@ -574,6 +587,9 @@ impl Engine {
                     let added = p.insert_images(index + 1, &rest, template);
                     for s in &mut p.scenes[added.clone()] {
                         s.duration_ms = duration;
+                        if regions.len() == template.cell_count() {
+                            s.regions.clone_from(&regions);
+                        }
                     }
                     Ok(json!(added.len()))
                 })
@@ -598,6 +614,7 @@ impl Engine {
                 self.edit(cmd, |p| {
                     let scene = p.scenes.get(index).ok_or("no scene")?;
                     let template = scene.template;
+                    let regions = scene.regions.clone();
                     let count = scene.cell_count();
                     let empty = |k: usize| scene.cells.get(k).is_none_or(|c| c.media.is_none());
                     let mut targets: Vec<usize> = (first..count).take(1).collect();
@@ -612,6 +629,9 @@ impl Engine {
                     let added = p.insert_images(index + 1, &rest, template);
                     for s in &mut p.scenes[added.clone()] {
                         s.duration_ms = duration;
+                        if regions.len() == template.cell_count() {
+                            s.regions.clone_from(&regions);
+                        }
                     }
                     Ok(json!(added.len()))
                 })
@@ -720,9 +740,10 @@ impl Engine {
                 self.edit(cmd, |p| Ok(json!(p.sync_to_beats(per))))
             }
             "regroup" => {
-                let template: Template = arg(cmd, "template")?;
+                let layout = layout::Layout::read(cmd)?;
                 self.edit(cmd, |p| {
-                    p.regroup(template);
+                    p.regroup(layout.template);
+                    layout.clip(&mut p.scenes);
                     p.fit_to_audio();
                     Ok(Value::Null)
                 })
@@ -764,14 +785,21 @@ impl Engine {
                 })
             }
             "set_template" => {
-                let (index, template): (usize, Template) = (arg(cmd, "index")?, arg(cmd, "template")?);
+                let index: usize = arg(cmd, "index")?;
+                let layout = layout::Layout::read(cmd)?;
                 self.edit(cmd, |p| {
-                    if opt(cmd, "full_frame").unwrap_or(false) {
-                        p.split_photo(index, template)?;
-                    } else {
-                        p.set_template(index, template);
+                    let n = p.scenes.len();
+                    if index >= n {
+                        return Err("장면이 없어요".into());
                     }
-                    Ok(Value::Null)
+                    if opt(cmd, "full_frame").unwrap_or(false) {
+                        p.split_photo(index, layout.template)?;
+                    } else {
+                        p.set_template(index, layout.template);
+                    }
+                    let last = index + (p.scenes.len() - n);
+                    layout.clip(&mut p.scenes[index..=last]);
+                    Ok(json!(true))
                 })
             }
             "fill_from_next" => {

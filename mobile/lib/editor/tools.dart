@@ -11,6 +11,7 @@ import 'timing.dart';
 import 'draw_layout.dart';
 import 'font_sheet.dart';
 import 'photo_order.dart';
+import 'region_paths.dart';
 import '../pickers/gallery_page.dart';
 import '../pickers/music_page.dart';
 import 'lyrics_page.dart';
@@ -193,14 +194,32 @@ class Tools {
   }
 
   Future<void> _pickCells(int scene, int cell, {int? maxCount}) async {
-    final picked = await pickPhotos(context, title: '칸에 넣을 사진', maxCount: maxCount);
-    if (picked.isEmpty) return;
-    await _run('fill_cells', {
+    final target = c.project.scenes[scene];
+    final cells = target['cells'] as List;
+    final split = sceneRegions(target).length > 1;
+    int? slots;
+    if (split && (cell >= cells.length || cells[cell]['media'] == null)) {
+      final n = await _run('column_slots', {'scene': scene, 'cell': cell});
+      if (n is! int || !context.mounted) return;
+      slots = n;
+    }
+    var column = slots != null;
+    final picked = await pickPhotos(
+      context,
+      title: column ? '${cell + 1}번 칸' : '칸에 넣을 사진',
+      maxCount: maxCount,
+      columnSlots: slots,
+      onColumnMode: (value) => column = value,
+    );
+    if (picked.isEmpty || !context.mounted) return;
+    final changed = await _run(column ? 'fill_column' : 'fill_cells', {
       'scene': scene,
       'cell': cell,
       'paths': [for (final p in picked) p.path],
     });
+    if (changed is! int || !context.mounted) return;
     c.select(Sel.scene, scene: scene, cell: cell);
+    if (column && changed > 1) toast(context, '${cell + 1}번 칸에 $changed장 넣었어요');
   }
 
   Future<void> addMusic() async {
@@ -317,8 +336,7 @@ class Tools {
   }
 
   Future<void> regroupAll() async {
-    final t = await pickTemplate(context, '모든 사진 배치');
-    if (t != null) await _run('regroup', {'template': t});
+    await _batchLayout();
   }
 
   Future<void> transitionsAll() async {
@@ -473,10 +491,20 @@ class Tools {
     final source = (c.project.scenes[i]['cells'] as List).cast<Json>().where((x) => x['media'] != null).toList();
     final shared = source.isNotEmpty && source.every((cell) => cell['full_frame'] == true && cell['media'] == source.first['media']);
     final onePhoto = ValueNotifier<bool>(shared);
-    final t = await pickTemplate(context, '이 장면 배치', allowDrawing: true, onePhoto: source.length == 1 || shared ? onePhoto : null);
+    final t = await pickTemplate(
+      context,
+      '이 장면 배치',
+      allowDrawing: true,
+      onePhoto: source.length == 1 || shared ? onePhoto : null,
+      allScenes: c.project.scenes.length > 1,
+    );
     final full = onePhoto.value;
     onePhoto.dispose();
     if (t == null) return;
+    if (t == '__all') {
+      if (context.mounted) await _batchLayout(source: i);
+      return;
+    }
     if (t == '__draw') {
       if (!context.mounted) return;
       c.pause();
@@ -493,11 +521,12 @@ class Tools {
       return;
     }
     if (full) {
-      await _run('set_template', {'index': i, 'template': t, 'full_frame': true});
+      await _run('set_template', {'index': i, ...layoutArgs(t), 'full_frame': true});
       if (context.mounted && t != 'Single') c.openEntrances();
       return;
     }
-    await _run('set_template', {'index': i, 'template': t});
+    final ok = await _run('set_template', {'index': i, ...layoutArgs(t)});
+    if (ok != true || !context.mounted) return;
     final cells = (c.project.scenes[i]['cells'] as List).cast<Json>();
     final firstEmpty = List.generate(templateCells[t]!, (k) => k).where((k) => k >= cells.length || cells[k]['media'] == null).firstOrNull;
     if (firstEmpty == null || !context.mounted) return;
@@ -672,16 +701,42 @@ class Tools {
     await _run('set_scenes', {'from': r.$1, 'scenes': scenes, 'history': history});
   }
 
-  /// Re-packs only the selected scenes' photos into a layout; the rest stays as is.
   Future<void> rangeTemplate() async {
     final r = c.range;
-    if (r == null) return;
-    final t = await pickTemplate(context, '선택한 $_rangeCount개 장면 배치');
-    if (t == null) return;
-    final res = await _run('regroup_range', {'start': r.$1, 'end': r.$2, 'template': t});
-    if (res is List && (res[1] as int) > (res[0] as int)) {
-      c.selectRange(res[0] as int, (res[1] as int) - 1);
+    if (r != null) await _batchLayout(range: r);
+  }
+
+  Future<void> _batchLayout({(int, int)? range, int? source}) async {
+    c.pause();
+    final project = c.project;
+    final first = range?.$1 ?? 0;
+    final reference = source ?? range?.$1 ?? project.sceneAt(c.playhead.value);
+    final copy = reference != null && sceneRegions(project.scenes[reference]).length > 1;
+    final regroup = ValueNotifier(false);
+    final t = await pickTemplate(
+      context,
+      range == null ? '전체 장면 배치' : '선택한 $_rangeCount개 장면 배치',
+      regroup: project.scenes.any((s) => !isEmptyScene(s)) ? regroup : null,
+      copyLayout: copy,
+      blank: project.scenes.isEmpty,
+    );
+    final pack = regroup.value;
+    regroup.dispose();
+    if (t == null || !context.mounted) return;
+    final args = <String, Object?>{
+      if (range != null) ...{'start': first, 'end': range.$2},
+      if (t == '__copy') 'source': reference else ...layoutArgs(t),
+    };
+    if (pack && t != '__copy') {
+      final res = await _run(range == null ? 'regroup' : 'regroup_range', args);
+      if (res is List && (res[1] as int) > (res[0] as int)) c.selectRange(res[0] as int, (res[1] as int) - 1);
+      return;
     }
+    final changed = await _run('repeat_layout', args);
+    if (changed is! int || !context.mounted) return;
+    c.select(Sel.scene, scene: first);
+    c.seek(c.project.sceneStart(first));
+    if (t != 'Single') toast(context, '미리보기에서 채울 칸의 ＋를 누르세요');
   }
 
   Future<void> rangeDuration() async {
@@ -1030,7 +1085,7 @@ class Tools {
           ToolItem(ToolCode.mainLyrics, () => importSubtitle(context, c)),
           ToolItem(ToolCode.sync, () => adjustSync(context, c), enabled: c.project.lyrics.isNotEmpty || c.project.scenes.isNotEmpty),
           ToolItem(ToolCode.autoSync, autoSync, enabled: c.project.scenes.isNotEmpty),
-          ToolItem(ToolCode.layout, regroupAll, enabled: c.project.scenes.isNotEmpty),
+          ToolItem(ToolCode.layout, regroupAll),
           ToolItem(ToolCode.order, () => openPhotoOrder(context, c), enabled: c.project.scenes.isNotEmpty),
           ToolItem(ToolCode.text, addText),
           ToolItem(ToolCode.sticker, addSticker),
@@ -1205,7 +1260,16 @@ Future<String?> pickChoice(BuildContext context, String title, Map<String, Strin
   );
 }
 
-Future<String?> pickTemplate(BuildContext context, String title, {bool allowDrawing = false, ValueNotifier<bool>? onePhoto}) {
+Future<String?> pickTemplate(
+  BuildContext context,
+  String title, {
+  bool allowDrawing = false,
+  ValueNotifier<bool>? onePhoto,
+  bool allScenes = false,
+  ValueNotifier<bool>? regroup,
+  bool copyLayout = false,
+  bool blank = false,
+}) {
   return showModalBottomSheet<String>(
     context: context,
     isScrollControlled: true,
@@ -1215,6 +1279,33 @@ Future<String?> pickTemplate(BuildContext context, String title, {bool allowDraw
           mainAxisSize: MainAxisSize.min,
           children: [
             _SheetTitle(title),
+            if (allScenes)
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.view_carousel_outlined),
+                title: const Text('전체 장면 배치'),
+                onTap: () => Navigator.pop(context, '__all'),
+              ),
+            if (regroup != null)
+              ValueListenableBuilder<bool>(
+                valueListenable: regroup,
+                builder: (_, value, _) => SwitchListTile(
+                  dense: true,
+                  title: const Text('사진 다시 묶기'),
+                  subtitle: Text(value ? '사진 순서대로 묶고 장면 시간을 다시 나눠요' : '장면 수와 시간을 유지하고 배치만 바꿔요'),
+                  value: value,
+                  onChanged: (v) => regroup.value = v,
+                ),
+              ),
+            if (copyLayout)
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.copy_outlined),
+                title: const Text('기준 장면의 분할 모양 복사'),
+                subtitle: const Text('사진과 시간 유지'),
+                onTap: () => Navigator.pop(context, '__copy'),
+              ),
+            if (blank) const Padding(padding: EdgeInsets.fromLTRB(16, 0, 16, 12), child: Text('나눈 뒤 빈칸을 누르면 첫 사진 묶음만큼 장면이 생겨요.')),
             if (onePhoto != null)
               ValueListenableBuilder<bool>(
                 valueListenable: onePhoto,
@@ -1238,7 +1329,7 @@ Future<String?> pickTemplate(BuildContext context, String title, {bool allowDraw
                 spacing: 14,
                 runSpacing: 14,
                 children: [
-                  for (final t in templates.keys)
+                  for (final t in templates.keys.where((t) => !blank || t != "Single"))
                     InkWell(
                       onTap: () => Navigator.pop(context, t),
                       child: Column(
@@ -1270,6 +1361,15 @@ class _TemplateIcon extends CustomPainter {
       ..color = Colors.white70
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.5;
+    if (splitEdges.containsKey(t)) {
+      line.strokeJoin = StrokeJoin.round;
+      for (final poly in splitPolygons(t)) {
+        final path = regionPath(poly, Size(size.width - 3, size.height - 3)).shift(const Offset(1.5, 1.5));
+        canvas.drawPath(path, fill);
+        canvas.drawPath(path, line);
+      }
+      return;
+    }
     for (final r in templateRects(t, t.startsWith('Big') ? 0.6 : 0.5)) {
       final rect = Rect.fromLTWH(r[0] * size.width + 1.5, r[1] * size.height + 1.5, r[2] * size.width - 3, r[3] * size.height - 3);
       canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(3)), fill);

@@ -12,6 +12,24 @@ Path regionPath(List<List<double>> points, Size size, {Offset origin = Offset.ze
   return path..close();
 }
 
+// The bounding-box centre of a triangle lies on the shared border.
+Offset regionMarker(List<List<double>> points, Size size, List<double> rect) {
+  final path = regionPath(points, size);
+  final center = Offset((rect[0] + rect[2] / 2) * size.width, (rect[1] + rect[3] / 2) * size.height);
+  if (points.length == 4 && path.contains(center)) return center;
+  if (points.isNotEmpty) {
+    final mean = points.fold(Offset.zero, (sum, p) => sum + Offset(p[0] * size.width, p[1] * size.height)) / points.length.toDouble();
+    if (path.contains(mean)) return mean;
+  }
+  for (var y = 1; y < 10; y++) {
+    for (var x = 1; x < 10; x++) {
+      final candidate = Offset((rect[0] + rect[2] * x / 10) * size.width, (rect[1] + rect[3] * y / 10) * size.height);
+      if (path.contains(candidate)) return candidate;
+    }
+  }
+  return center;
+}
+
 class RegionClipper extends CustomClipper<Path> {
   RegionClipper(this.points, this.frameSize, this.origin);
   final List<List<double>> points;
@@ -59,22 +77,7 @@ class EntranceRegions extends CustomPainter {
     final polygons = sceneRegions(scene);
     final rects = sceneRects(scene);
     for (final k in order) {
-      final r = rects[k];
-      final path = regionPath(polygons[k], size);
-      var point = Offset((r[0] + r[2] / 2) * size.width, (r[1] + r[3] / 2) * size.height);
-      if (!path.contains(point)) {
-        var found = false;
-        for (var y = 1; y < 10 && !found; y++) {
-          for (var x = 1; x < 10; x++) {
-            final candidate = Offset((r[0] + r[2] * x / 10) * size.width, (r[1] + r[3] * y / 10) * size.height);
-            if (path.contains(candidate)) {
-              point = candidate;
-              found = true;
-              break;
-            }
-          }
-        }
-      }
+      final point = regionMarker(polygons[k], size, rects[k]);
       canvas.drawCircle(point, 14, Paint()..color = k == active ? const Color(0xFFFFD54F) : Colors.black87);
       final text = TextPainter(
         text: TextSpan(

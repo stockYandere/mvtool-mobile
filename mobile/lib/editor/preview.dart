@@ -419,6 +419,7 @@ class _PreviewState extends State<Preview> {
     final rects = sceneRects(scene);
     final polygons = sceneRegions(scene);
     return [
+      if (rects.length > 1 && isEmptyScene(scene)) IgnorePointer(child: CustomPaint(painter: RegionOutline(scene, showAll: true))),
       for (var k = 0; k < rects.length; k++)
         if (k >= cells.length || cells[k]['media'] == null)
           Positioned(
@@ -432,7 +433,10 @@ class _PreviewState extends State<Preview> {
                 color: Colors.white10,
                 child: InkWell(
                   onTap: () => widget.onFillCell(i, k),
-                  child: const Center(child: Icon(Icons.add_photo_alternate_outlined, size: 24, color: Colors.white70)),
+                  child: CustomSingleChildLayout(
+                    delegate: _MarkerPosition(regionMarker(polygons[k], size, rects[k]) - Offset(rects[k][0] * size.width, rects[k][1] * size.height)),
+                    child: const Icon(Icons.add_photo_alternate_outlined, size: 24, color: Colors.white70),
+                  ),
                 ),
               ),
             ),
@@ -451,4 +455,13 @@ class _PreviewState extends State<Preview> {
       ),
     ),
   );
+}
+
+class _MarkerPosition extends SingleChildLayoutDelegate {
+  const _MarkerPosition(this.center);
+  final Offset center;
+  @override
+  Offset getPositionForChild(Size size, Size childSize) => center - childSize.center(Offset.zero);
+  @override
+  bool shouldRelayout(_MarkerPosition oldDelegate) => oldDelegate.center != center;
 }
