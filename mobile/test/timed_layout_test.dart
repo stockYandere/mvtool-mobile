@@ -41,6 +41,46 @@ void main() {
     }
   });
 
+  testWidgets('position switch mirrors all slots and resets on the next selection', (tester) async {
+    String? result;
+    var count = 2;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async {
+              result = await pickTemplate(context, '배치', timedCount: count);
+            },
+            child: const Text('열기'),
+          ),
+        ),
+      ),
+    ));
+    Finder numbers(String s) => find.byWidgetPredicate((w) => w is Semantics && w.properties.label == s);
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('열기'));
+    expect(numbers('1 2 + +'), findsOneWidget);
+    await tap(find.text('사진 위치 역순'));
+    expect(numbers('+ + 2 1'), findsOneWidget);
+    expect(numbers('+ + + + 2 1'), findsOneWidget);
+    await tap(find.text('4칸').first);
+    expect(result, 'timed:reverse:Grid4');
+    count = 4;
+    await tap(find.text('열기'));
+    expect(numbers('1 2 3 4'), findsOneWidget);
+    await tap(find.text('사진 위치 역순'));
+    expect(numbers('4 3 2 1'), findsOneWidget);
+    expect(numbers('2 1'), findsNWidgets(6));
+    await tap(find.text('사진 위치 역순'));
+    await tap(find.text('4칸').first);
+    expect(result, 'timed:Grid4');
+  });
+
   test('split entrances keep original subtitle anchors in the timeline', () {
     final project = <String, dynamic>{
       'lyrics': [

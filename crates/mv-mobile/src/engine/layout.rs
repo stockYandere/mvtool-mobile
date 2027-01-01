@@ -74,6 +74,18 @@ impl Layout {
     }
 }
 
+// Reverse slots, including implicit empty ones. Each photo carries its own
+// entrance, framing and animation. The mask and the scene timing stay put.
+pub(super) fn reverse_positions(scene: &mut Scene) -> Result<(), String> {
+    let capacity = scene.cell_count();
+    if capacity < 2 || scene.is_empty() || scene.cells.len() > capacity {
+        return Err("사진이 있는 분할 장면을 선택해 주세요".into());
+    }
+    scene.cells.resize_with(capacity, mv_core::Cell::default);
+    scene.cells.reverse();
+    Ok(())
+}
+
 // A range becomes cumulative split screens. Unlike regroup, every original
 // cut is represented by a cell entrance, even if the cut is an SRT boundary.
 pub(super) fn timed(p: &mut Project, cmd: &Value) -> Result<usize, String> {
@@ -127,6 +139,9 @@ pub(super) fn timed(p: &mut Project, cmd: &Value) -> Result<usize, String> {
     }
     if scene.cells.len() != selected.len() || expected != scene.duration_ms {
         return Err("원래 구간 길이를 유지할 수 없어요".into());
+    }
+    if opt(cmd, "reverse_positions").unwrap_or(false) {
+        reverse_positions(&mut scene)?;
     }
     p.scenes.splice(start..=end, [scene]);
     Ok(1)
@@ -323,6 +338,63 @@ mod tests {
                 assert_eq!(p.total_ms(), before.total_ms());
             }
         }
+    }
+
+    #[test]
+    fn reversed_slots_keep_original_entrances_even_with_blanks_or_excess() {
+        for template in mv_core::Template::ALL {
+            let capacity = template.cell_count();
+            if capacity < 2 {
+                continue;
+            }
+            for count in 2..=4 {
+                let e = timed_project();
+                let before = e.project();
+                let cmd = json!({"op":"timed_layout","start":1,"end":count,"template":template,"reverse_positions":true});
+                run(&e, cmd);
+                let p = e.project();
+                let used = capacity.min(count);
+                let s = &p.scenes[1];
+                assert_eq!(s.cells.len(), capacity);
+                assert!(s.cells[..capacity - used].iter().all(|c| c.media.is_none()));
+                for (i, cell) in s.cells.iter().rev().take(used).enumerate() {
+                    assert_eq!(cell.media, before.scenes[i + 1].cells[0].media);
+                    assert_eq!(cell.entrance_order, i as u32);
+                    let t = before.scene_start_ms(i + 1) - before.scene_start_ms(1);
+                    assert_eq!(cell.entrance.unwrap().start_ms, Some(t as i64));
+                    assert_eq!(cell.entrance.unwrap().fade_ms, Some(0));
+                }
+                assert_eq!(p.scenes[2..], before.scenes[used + 1..]);
+                assert_eq!(p.cue_edges(), before.cue_edges());
+                assert_eq!(p.lyrics, before.lyrics);
+                assert_eq!(p.total_ms(), before.total_ms());
+                run(&e, json!({"op":"undo"}));
+                assert_eq!(e.project(), before);
+                run(&e, json!({"op":"redo"}));
+                assert_eq!(e.project(), p);
+            }
+        }
+    }
+
+    #[test]
+    fn reverse_next_and_existing_splits_keep_masks_and_unused_cells() {
+        let e = timed_project();
+        run(&e, json!({"op":"set_template","index":1,"template":"Grid6"}));
+        run(&e, json!({"op":"timed_layout","start":1,"from_next":true,"reverse_positions":true}));
+        let reversed = e.project();
+        assert_eq!(name(&reversed, 1, 5), "a");
+        assert_eq!(name(&reversed, 1, 4), "b");
+        assert!(reversed.scenes[1].cells[0].media.is_none());
+        assert!(reversed.scenes[1].cells[1].media.is_none());
+        run(&e, json!({"op":"reverse_positions","index":1}));
+        let forward = e.project();
+        assert_eq!(name(&forward, 1, 0), "a");
+        assert_eq!(name(&forward, 1, 1), "b");
+        assert_eq!(forward.scenes[1].cells[1].entrance.unwrap().start_ms, Some(500));
+        run(&e, json!({"op":"reverse_positions","index":1}));
+        assert_eq!(e.project(), reversed);
+        let restored = mv_core::io::from_json(&mv_core::io::to_json(&reversed)).unwrap();
+        assert_eq!(restored.scenes, reversed.scenes);
     }
 
     #[test]

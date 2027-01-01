@@ -377,6 +377,14 @@ impl Engine {
             }
             "repeat_layout" => self.edit(cmd, |p| Ok(json!(layout::repeat(p, cmd)?))),
             "timed_layout" => self.edit(cmd, |p| Ok(json!(layout::timed(p, cmd)?))),
+            "reverse_positions" => {
+                let index: usize = arg(cmd, "index")?;
+                self.edit(cmd, |p| {
+                    let scene = p.scenes.get_mut(index).ok_or("장면이 없어요")?;
+                    layout::reverse_positions(scene)?;
+                    Ok(json!(true))
+                })
+            }
             "fill_column" => self.edit(cmd, |p| Ok(json!(layout::fill(p, cmd)?))),
             "draw_split" => {
                 let (scene, cell): (usize, usize) = (arg(cmd, "scene")?, arg(cmd, "cell")?);

@@ -519,11 +519,12 @@ class Tools {
 
   bool _onePicture(Json scene) => (scene['cells'] as List).where((cell) => cell['media'] != null).length == 1;
 
-  Future<void> _timedLayout(int first, {int? end, String? template}) async {
+  Future<void> _timedLayout(int first, {int? end, String? template, bool reversed = false}) async {
     c.pause();
     final count = await _run('timed_layout', {
       'start': first,
       if (template == null) 'from_next': true else ...layoutArgs(template),
+      'reverse_positions': reversed,
       'end': ?end,
     });
     if (count is! int || !context.mounted) return;
@@ -542,11 +543,22 @@ class Tools {
       '이 장면 배치',
       allowDrawing: true,
       onePhoto: source.length == 1 || shared ? onePhoto : null,
+      canReverse: !shared && source.isNotEmpty && sceneRegions(c.project.scenes[i]).length > 1,
       allScenes: c.project.scenes.length > 1,
     );
     final full = onePhoto.value;
     onePhoto.dispose();
     if (t == null) return;
+    if (t == '__reverse') {
+      c.pause();
+      final cell = c.cell;
+      final changed = await _run('reverse_positions', {'index': i});
+      if (changed == true && context.mounted) {
+        final last = sceneRegions(c.project.scenes[i]).length - 1;
+        c.select(Sel.scene, scene: i, cell: cell == null ? null : last - cell);
+      }
+      return;
+    }
     if (t == '__all') {
       if (context.mounted) await _batchLayout(source: i);
       return;
@@ -594,12 +606,20 @@ class Tools {
                 subtitle: Text(timed ? '원래 시작 시간에 한 장씩 등장 · 자막 시간 유지' : '다음 장면에서 빈칸으로 사진을 옮겨요'),
                 onTap: () => Navigator.pop(context, 'next'),
               ),
+            if (timed)
+              ListTile(
+                leading: const Icon(Icons.swap_horiz),
+                title: Text('뒤 사진 $following장 합치기 · 위치 역순'),
+                subtitle: const Text('마지막 칸부터 원래 시간에 한 장씩 등장'),
+                onTap: () => Navigator.pop(context, 'reverseNext'),
+              ),
             ListTile(leading: const Icon(Icons.crop_free), title: const Text('나중에 (미리보기의 + 를 눌러 넣기)'), onTap: () => Navigator.pop(context)),
           ],
         ),
       ),
     );
     if (how == 'gallery') await fillCells(i, firstEmpty);
+    if (how == 'reverseNext') return _timedLayout(i, reversed: true);
     if (how == 'next') {
       if (timed) return _timedLayout(i);
       await _run('fill_from_next', {'index': i});
@@ -777,7 +797,7 @@ class Tools {
     regroup.dispose();
     if (t == null || !context.mounted) return;
     if (range != null && t.startsWith('timed:')) {
-      return _timedLayout(first, end: range.$2, template: t.substring(6));
+      return _timedLayout(first, end: range.$2, template: t.split(':').last, reversed: t.startsWith('timed:reverse:'));
     }
     final args = <String, Object?>{
       if (range != null) ...{'start': first, 'end': range.$2},
@@ -1325,9 +1345,11 @@ Future<String?> pickTemplate(
   bool allScenes = false,
   ValueNotifier<bool>? regroup,
   int? timedCount,
+  bool canReverse = false,
   bool copyLayout = false,
   bool blank = false,
 }) {
+  var reversed = false;
   final preferred = timedCount == null ? null : timedCount > 4 ? 6 : timedCount;
   return showModalBottomSheet<String>(
     context: context,
@@ -1338,6 +1360,14 @@ Future<String?> pickTemplate(
           mainAxisSize: MainAxisSize.min,
           children: [
             _SheetTitle(title),
+            if (canReverse)
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.swap_horiz),
+                title: const Text('사진 위치 뒤집기'),
+                subtitle: const Text('빈칸 포함 · 등장 시간과 순서 유지'),
+                onTap: () => Navigator.pop(context, '__reverse'),
+              ),
             if (allScenes)
               ListTile(
                 dense: true,
@@ -1346,16 +1376,27 @@ Future<String?> pickTemplate(
                 onTap: () => Navigator.pop(context, '__all'),
               ),
             if (timedCount != null) ...[
-              const Text('한 장면에 합치기 · 원래 시간에 한 장씩 등장', style: TextStyle(color: Colors.tealAccent)),
-              const SizedBox(height: 4),
-              const Text('남는 칸은 비우고, 넘치는 사진은 뒤에 그대로 둬요.', style: TextStyle(fontSize: 12, color: Colors.white70)),
-              const SizedBox(height: 10),
-              _TemplateChoices([
-                for (final t in templates.keys)
-                  if (templateCells[t] == preferred) t,
-                for (final t in templates.keys)
-                  if (t != 'Single' && templateCells[t] != preferred) t,
-              ], photos: timedCount),
+              StatefulBuilder(
+                builder: (context, update) => Column(
+                  children: [
+                    SwitchListTile(
+                      dense: true,
+                      title: const Text('사진 위치 역순', style: TextStyle(color: Colors.tealAccent)),
+                      subtitle: Text(reversed ? '한 장면에 합치기 · 마지막 칸부터 원래 시간에 등장' : '한 장면에 합치기 · 첫 칸부터 원래 시간에 등장'),
+                      value: reversed,
+                      onChanged: (v) => update(() => reversed = v),
+                    ),
+                    const Text('남는 칸은 비우고, 넘치는 사진은 뒤에 그대로 둬요.', style: TextStyle(fontSize: 12, color: Colors.white70)),
+                    const SizedBox(height: 10),
+                    _TemplateChoices([
+                      for (final t in templates.keys)
+                        if (templateCells[t] == preferred) t,
+                      for (final t in templates.keys)
+                        if (t != 'Single' && templateCells[t] != preferred) t,
+                    ], photos: timedCount, reversed: reversed),
+                  ],
+                ),
+              ),
               const Divider(height: 1),
               const _SheetTitle('각 장면에 따로 적용'),
             ],
@@ -1405,45 +1446,53 @@ Future<String?> pickTemplate(
 }
 
 class _TemplateChoices extends StatelessWidget {
-  const _TemplateChoices(this.options, {this.photos});
+  const _TemplateChoices(this.options, {this.photos, this.reversed = false});
   final Iterable<String> options;
   final int? photos;
+  final bool reversed;
+
+  Widget _choice(BuildContext context, String t) {
+    final count = photos;
+    final slots = templateCells[t]!;
+    final numbers = count == null ? null : List.generate(slots, (i) {
+      final index = reversed ? slots - 1 - i : i;
+      return index < count ? '${index + 1}' : '+';
+    });
+    final prefix = reversed ? 'timed:reverse:' : 'timed:';
+    return InkWell(
+      onTap: () => Navigator.pop(context, count == null ? t : '$prefix$t'),
+      child: Column(
+        children: [
+          Semantics(
+            label: numbers?.join(' '),
+            child: SizedBox(width: 54, height: 54, child: CustomPaint(painter: _TemplateIcon(t, numbers))),
+          ),
+          const SizedBox(height: 4),
+          Text(templates[t]!, style: const TextStyle(fontSize: 11)),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-    child: Wrap(
-      spacing: 14,
-      runSpacing: 14,
-      children: [
-        for (final t in options)
-          InkWell(
-            onTap: () => Navigator.pop(context, photos != null ? 'timed:$t' : t),
-            child: Column(
-              children: [
-                SizedBox(width: 54, height: 54, child: CustomPaint(painter: _TemplateIcon(t, photos))),
-                const SizedBox(height: 4),
-                Text(templates[t]!, style: const TextStyle(fontSize: 11)),
-              ],
-            ),
-          ),
-      ],
-    ),
+    child: Wrap(spacing: 14, runSpacing: 14, children: [for (final t in options) _choice(context, t)]),
   );
 }
 
 class _TemplateIcon extends CustomPainter {
-  _TemplateIcon(this.t, this.photos);
+  _TemplateIcon(this.t, this.numbers);
   final String t;
-  final int? photos;
+  final List<String>? numbers;
 
   void _number(Canvas canvas, Offset center, int index) {
-    final count = photos;
-    if (count == null) return;
+    final number = numbers?[index];
+    if (number == null) return;
     final label = TextPainter(
       text: TextSpan(
-        text: index < count ? '${index + 1}' : '+',
-        style: TextStyle(fontSize: 11, color: index < count ? Colors.tealAccent : Colors.white60, fontWeight: FontWeight.bold),
+        text: number,
+        style: TextStyle(fontSize: 11, color: number == '+' ? Colors.white60 : Colors.tealAccent, fontWeight: FontWeight.bold),
       ),
       textDirection: TextDirection.ltr,
     )..layout();
@@ -1478,7 +1527,7 @@ class _TemplateIcon extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_TemplateIcon old) => old.t != t || old.photos != photos;
+  bool shouldRepaint(_TemplateIcon old) => old.t != t || old.numbers != numbers;
 }
 
 const _palette = <List<int>>[
