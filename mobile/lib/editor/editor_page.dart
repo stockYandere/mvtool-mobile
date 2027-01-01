@@ -1,8 +1,6 @@
 // The editor: preview on top, play bar, timeline, and a tool bar that changes
 // with the selection (like CapCut).
 
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 
 import '../model.dart';
@@ -11,6 +9,7 @@ import '../theme.dart';
 import '../update_button.dart';
 import 'controller.dart';
 import 'export_sheet.dart';
+import 'fullscreen_player.dart';
 import 'entrance_panel.dart';
 import 'photo_tray.dart';
 import 'preview.dart';
@@ -28,71 +27,16 @@ class EditorPage extends StatefulWidget {
 class _EditorPageState extends State<EditorPage> with TickerProviderStateMixin {
   EditorController get c => widget.controller;
   bool _full = false;
-  bool _controls = true;
-  Timer? _hide;
+  void _toggleFull() => setState(() => _full = !_full);
 
-  void _showControls(bool show) {
-    _hide?.cancel();
-    setState(() => _controls = show);
-    if (show) {
-      _hide = Timer(const Duration(seconds: 3), () {
-        if (mounted) setState(() => _controls = false);
-      });
-    }
-  }
-
-  void _toggleFull() {
-    _full = !_full;
-    _showControls(_full);
-  }
-
-  Widget _viewer() => ColoredBox(
-    color: Colors.black,
-    child: GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => _showControls(!_controls),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          Preview(clean: true, c: c, onFillCell: tools.fillCells, onAddPhotos: tools.addPhotos, onAddMusic: tools.addMusic),
-          if (_controls)
-            SafeArea(
-              child: Align(
-                alignment: Alignment.bottomCenter,
-                child: ColoredBox(
-                  color: Colors.black54,
-                  child: Row(
-                    children: [
-                      IconButton(
-                        tooltip: c.playing ? '일시정지' : '재생',
-                        onPressed: () {
-                          c.togglePlay(this);
-                          _showControls(true);
-                        },
-                        icon: Icon(c.playing ? Icons.pause : Icons.play_arrow),
-                      ),
-                      Expanded(
-                        child: ValueListenableBuilder<int>(
-                          valueListenable: c.playhead,
-                          builder: (_, t, _) => Slider(
-                            max: c.total > 0 ? c.total.toDouble() : 1.0,
-                            value: t.clamp(0, c.total).toDouble(),
-                            onChangeStart: (_) => _hide?.cancel(),
-                            onChanged: (v) => c.seek(v.round()),
-                            onChangeEnd: (_) => _showControls(true),
-                          ),
-                        ),
-                      ),
-                      ValueListenableBuilder<int>(valueListenable: c.playhead, builder: (_, t, _) => Text(formatTime(t))),
-                      IconButton(tooltip: '편집기로 돌아가기', onPressed: _toggleFull, icon: const Icon(Icons.fullscreen_exit)),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    ),
+  Widget _viewer() => FullscreenPlayer(
+    playing: c.playing,
+    playhead: c.playhead,
+    durationMs: c.total,
+    onToggle: () => c.togglePlay(this),
+    onSeek: c.seek,
+    onExit: _toggleFull,
+    child: Preview(clean: true, c: c, onFillCell: tools.fillCells, onAddPhotos: tools.addPhotos, onAddMusic: tools.addMusic),
   );
 
   late final Tools tools = Tools(c, () => context);
@@ -105,7 +49,6 @@ class _EditorPageState extends State<EditorPage> with TickerProviderStateMixin {
 
   @override
   void dispose() {
-    _hide?.cancel();
     c.removeListener(_changed);
     super.dispose();
   }
