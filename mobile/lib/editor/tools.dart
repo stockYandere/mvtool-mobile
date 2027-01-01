@@ -1328,6 +1328,7 @@ Future<String?> pickTemplate(
   bool copyLayout = false,
   bool blank = false,
 }) {
+  final preferred = timedCount == null ? null : timedCount > 4 ? 6 : timedCount;
   return showModalBottomSheet<String>(
     context: context,
     isScrollControlled: true,
@@ -1351,10 +1352,10 @@ Future<String?> pickTemplate(
               const SizedBox(height: 10),
               _TemplateChoices([
                 for (final t in templates.keys)
-                  if (templateCells[t] == timedCount) t,
+                  if (templateCells[t] == preferred) t,
                 for (final t in templates.keys)
-                  if (t != 'Single' && templateCells[t] != timedCount) t,
-              ], timed: true),
+                  if (t != 'Single' && templateCells[t] != preferred) t,
+              ], photos: timedCount),
               const Divider(height: 1),
               const _SheetTitle('각 장면에 따로 적용'),
             ],
@@ -1404,9 +1405,9 @@ Future<String?> pickTemplate(
 }
 
 class _TemplateChoices extends StatelessWidget {
-  const _TemplateChoices(this.options, {this.timed = false});
+  const _TemplateChoices(this.options, {this.photos});
   final Iterable<String> options;
-  final bool timed;
+  final int? photos;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -1417,10 +1418,10 @@ class _TemplateChoices extends StatelessWidget {
       children: [
         for (final t in options)
           InkWell(
-            onTap: () => Navigator.pop(context, timed ? 'timed:$t' : t),
+            onTap: () => Navigator.pop(context, photos != null ? 'timed:$t' : t),
             child: Column(
               children: [
-                SizedBox(width: 54, height: 54, child: CustomPaint(painter: _TemplateIcon(t))),
+                SizedBox(width: 54, height: 54, child: CustomPaint(painter: _TemplateIcon(t, photos))),
                 const SizedBox(height: 4),
                 Text(templates[t]!, style: const TextStyle(fontSize: 11)),
               ],
@@ -1432,8 +1433,23 @@ class _TemplateChoices extends StatelessWidget {
 }
 
 class _TemplateIcon extends CustomPainter {
-  _TemplateIcon(this.t);
+  _TemplateIcon(this.t, this.photos);
   final String t;
+  final int? photos;
+
+  void _number(Canvas canvas, Offset center, int index) {
+    final count = photos;
+    if (count == null) return;
+    final label = TextPainter(
+      text: TextSpan(
+        text: index < count ? '${index + 1}' : '+',
+        style: TextStyle(fontSize: 11, color: index < count ? Colors.tealAccent : Colors.white60, fontWeight: FontWeight.bold),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    label.paint(canvas, center - Offset(label.width / 2, label.height / 2));
+    label.dispose();
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1444,22 +1460,25 @@ class _TemplateIcon extends CustomPainter {
       ..strokeWidth = 1.5;
     if (splitEdges.containsKey(t)) {
       line.strokeJoin = StrokeJoin.round;
-      for (final poly in splitPolygons(t)) {
+      for (final (index, poly) in splitPolygons(t).indexed) {
         final path = regionPath(poly, Size(size.width - 3, size.height - 3)).shift(const Offset(1.5, 1.5));
         canvas.drawPath(path, fill);
         canvas.drawPath(path, line);
+        final center = poly.fold(Offset.zero, (sum, p) => sum + Offset(p[0] * (size.width - 3), p[1] * (size.height - 3))) / poly.length.toDouble();
+        _number(canvas, center + const Offset(1.5, 1.5), index);
       }
       return;
     }
-    for (final r in templateRects(t, t.startsWith('Big') ? 0.6 : 0.5)) {
+    for (final (index, r) in templateRects(t, t.startsWith('Big') ? 0.6 : 0.5).indexed) {
       final rect = Rect.fromLTWH(r[0] * size.width + 1.5, r[1] * size.height + 1.5, r[2] * size.width - 3, r[3] * size.height - 3);
       canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(3)), fill);
       canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(3)), line);
+      _number(canvas, rect.center, index);
     }
   }
 
   @override
-  bool shouldRepaint(_TemplateIcon old) => old.t != t;
+  bool shouldRepaint(_TemplateIcon old) => old.t != t || old.photos != photos;
 }
 
 const _palette = <List<int>>[

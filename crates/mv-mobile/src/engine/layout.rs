@@ -282,6 +282,50 @@ mod tests {
     }
 
     #[test]
+    fn all_split_templates_fill_in_order_for_short_exact_and_long_selections() {
+        for template in mv_core::Template::ALL {
+            let capacity = template.cell_count();
+            if capacity < 2 {
+                continue;
+            }
+            for count in 2..=7 {
+                let e = Engine::default();
+                let mut p = Project::new(90, 160);
+                let mut at = 0;
+                for k in 0..8 {
+                    let path = format!("{k}.png");
+                    let id = p.add_media(&path, &path, MediaKind::Image, None);
+                    let mut s = p.new_scene(mv_core::Template::Single, vec![p.new_cell(id)]);
+                    s.duration_ms = 125 + k * 51;
+                    let end = at + s.duration_ms;
+                    p.lyrics.push(mv_core::Lyric { start_ms: at, end_ms: end, text: path });
+                    p.scenes.push(s);
+                    at = end;
+                }
+                e.replace(p);
+                let before = e.project();
+                run(&e, json!({"op":"timed_layout","start":0,"end":count-1,"template":template}));
+                let p = e.project();
+                let used = capacity.min(count);
+                let s = &p.scenes[0];
+                assert_eq!(s.cell_count(), capacity);
+                assert_eq!(s.cells.len(), used);
+                for (i, cell) in s.cells.iter().enumerate() {
+                    assert_eq!(cell.media, before.scenes[i].cells[0].media);
+                    assert_eq!(cell.entrance_order, i as u32);
+                    let entrance = cell.entrance.unwrap();
+                    assert_eq!(entrance.start_ms, Some(before.scene_start_ms(i) as i64));
+                    assert_eq!(entrance.fade_ms, Some(0));
+                }
+                assert_eq!(s.duration_ms, before.scene_start_ms(used));
+                assert_eq!(p.scenes[1..], before.scenes[used..]);
+                assert_eq!(p.lyrics, before.lyrics);
+                assert_eq!(p.total_ms(), before.total_ms());
+            }
+        }
+    }
+
+    #[test]
     fn timed_layout_stops_at_capacity_or_leaves_a_vacancy() {
         let e = timed_project();
         let before = e.project();

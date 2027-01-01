@@ -6,12 +6,13 @@ import 'package:mvtool/model.dart';
 void main() {
   testWidgets('matching templates appear first and the ordinary layout remains available', (tester) async {
     String? choice;
+    var count = 3;
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: Builder(
           builder: (context) => TextButton(
             onPressed: () async {
-              choice = await pickTemplate(context, '배치', timedCount: 3);
+              choice = await pickTemplate(context, '배치', timedCount: count);
             },
             child: const Text('선택'),
           ),
@@ -27,6 +28,17 @@ void main() {
     await tester.tap(find.text('3칸 좌우').first);
     await tester.pumpAndSettle();
     expect(choice, 'timed:Columns3');
+    for (final (n, key) in [(2, 'Columns2'), (4, 'Grid4'), (5, 'Grid6'), (6, 'Grid6'), (7, 'Grid6')]) {
+      count = n;
+      await tester.tap(find.text('선택'));
+      await tester.pumpAndSettle();
+      final preferred = find.text(templates[key]!).first;
+      final first = find.byWidgetPredicate((w) => w is Text && templates.containsValue(w.data)).first;
+      expect(tester.widget<Text>(first).data, templates[key]);
+      await tester.tap(preferred);
+      await tester.pumpAndSettle();
+      expect(choice, 'timed:$key');
+    }
   });
 
   test('split entrances keep original subtitle anchors in the timeline', () {
