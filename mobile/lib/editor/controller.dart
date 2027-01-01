@@ -553,7 +553,8 @@ class EditorController extends ChangeNotifier {
         return '미리보기에서 끌어 옮기고 두 손가락으로 크기·회전';
       case Sel.none:
         if (project.scenes.isEmpty && project.audio == null) return '사진이나 음악부터 넣으세요 · 가사(SRT)를 먼저 넣어도 돼요';
-        if (empty > 0) return '빈 곳 $empty개 · 눌러 전주·간주 사진 넣기 · [사진]에서 SRT 번호 지정';
+        if (empty > 0 && project.lyrics.isNotEmpty) return '빈칸 $empty개 · [사진] → [일반 추가]로 한 장씩 채우기';
+        if (empty > 0) return '빈 곳 $empty개 · 빈 곳을 눌러 사진 넣기';
         return '꾹 눌러 위로 들면 이동 · 옆으로 끌면 여러 장 선택';
     }
   }

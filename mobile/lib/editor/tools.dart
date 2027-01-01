@@ -48,7 +48,6 @@ class Tools {
     final p = c.project;
     final i = p.sceneAt(c.playhead.value);
     if (i == null) return 0;
-    if (p.lyrics.isNotEmpty && isEmptyScene(p.scenes[i])) return i;
     final mid = p.sceneStart(i) + (p.scenes[i]['duration_ms'] as int) / 2;
     return c.playhead.value >= mid ? i + 1 : i;
   }
@@ -56,19 +55,38 @@ class Tools {
   Future<void> addPhotos() async {
     c.pause();
     if (c.project.lyrics.isNotEmpty) {
+      final empty = c.project.scenes.where(isEmptyScene).length;
       final numbered = await showDialog<bool>(
         context: context,
         builder: (ctx) => SimpleDialog(
           title: const Text('사진 넣기'),
           children: [
             SimpleDialogOption(onPressed: () => Navigator.pop(ctx, true), child: const Text('SRT 번호 지정 · 가사 사진')),
-            SimpleDialogOption(onPressed: () => Navigator.pop(ctx, false), child: const Text('일반 추가 · 전주·간주·후주 빈칸 우선')),
-            const Padding(padding: EdgeInsets.all(16), child: Text('전주·간주·후주는 타임라인의 빈 곳(＋)을 눌러 넣으세요. 가사 시간은 밀리지 않습니다.')),
+            SimpleDialogOption(
+              onPressed: empty == 0 ? null : () => Navigator.pop(ctx, false),
+              child: Text(empty == 0 ? '일반 추가 · 빈칸 없음' : '일반 추가 · 빈칸 $empty개에 한 장씩'),
+            ),
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('일반 추가는 가사와 전주·간주·후주를 포함해 첫 빈칸부터 선택 순서대로 채워요. 기존 사진과 구간 길이는 유지해요.'),
+            ),
           ],
         ),
       );
       if (numbered == null) return;
       if (numbered) return addLyricPhotos();
+      if (!context.mounted || empty == 0) return;
+      final picked = await pickPhotos(context, title: '빈칸에 한 장씩', maxCount: empty);
+      if (picked.isEmpty || !context.mounted) return;
+      final first = c.project.scenes.indexWhere(isEmptyScene);
+      final filled = await _run('fill_empty', {
+        'paths': [for (final p in picked) p.path],
+      });
+      if (filled is int && filled > 0 && first >= 0) {
+        c.deselect();
+        c.seek(c.project.sceneStart(first));
+      }
+      return;
     }
     if (!context.mounted) return;
     final picked = await pickPhotos(context);

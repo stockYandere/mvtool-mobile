@@ -272,10 +272,8 @@ impl Project {
                 continue;
             }
             let Some(id) = photos.next() else { break };
-            let cell = self.new_cell(id);
-            let s = &mut self.scenes[i];
-            s.template = Template::Single;
-            s.cells = vec![cell];
+            // Preserve prepared layouts. Each timeline slot consumes one photo.
+            self.set_cell_media(i, 0, id);
             filled += 1;
         }
         let rest: Vec<MediaId> = photos.collect();

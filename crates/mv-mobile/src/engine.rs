@@ -487,6 +487,10 @@ impl Engine {
             "fill_empty" => {
                 let paths: Vec<String> = arg(cmd, "paths")?;
                 self.edit(cmd, |p| {
+                    // For an SRT timeline never import extra media or append new cuts.
+                    if !p.lyrics.is_empty() && paths.len() > p.scenes.iter().filter(|s| s.is_empty()).count() {
+                        return Err("사진이 빈칸보다 많아요. 다시 선택해 주세요".into());
+                    }
                     let ids: Vec<_> = paths.iter().map(|path| p.add_media(&file_name(path), path, MediaKind::Image, None)).collect();
                     Ok(json!(p.fill_empty(&ids)))
                 })
@@ -1346,6 +1350,34 @@ mod tests {
         );
         run(&e, json!({"op":"place_lyric_photos","first":0,"last":2,"paths":["a.jpg","b.jpg","c.jpg"]}));
         e
+    }
+
+    #[test]
+    fn fill_empty_uses_one_photo_per_cut_and_skips_existing_photos() {
+        let e = instrumental_project();
+        run(&e, json!({"op":"clear_scenes","indices":[1,4]}));
+        let before = e.project();
+        let r = run(&e, json!({"op":"fill_empty","paths":["intro.jpg","first.jpg","bridge.jpg"]}));
+        assert_eq!(r["result"], 3);
+        let p = e.project();
+        assert_eq!(p.scenes.len(), before.scenes.len());
+        assert_eq!(p.lyrics, before.lyrics);
+        for (s, old) in p.scenes.iter().zip(&before.scenes) {
+            assert_eq!((s.id, s.duration_ms), (old.id, old.duration_ms));
+        }
+        let names = [0, 1, 2].map(|i| p.media(p.scenes[i].cells[0].media.unwrap()).unwrap().name.as_str());
+        assert_eq!(names, ["intro.jpg", "first.jpg", "bridge.jpg"]);
+        assert_eq!(p.scenes[3], before.scenes[3]);
+        assert!(p.scenes[4].is_empty());
+        let overflow = e.call(&json!({"op":"fill_empty","paths":["last.jpg","extra.jpg"]}));
+        assert!(overflow.get("error").is_some());
+        assert_eq!(e.project(), p);
+        run(&e, json!({"op":"fill_empty","paths":["last.jpg"]}));
+        assert!(e.project().scenes.iter().all(|s| !s.is_empty()));
+        run(&e, json!({"op":"undo"}));
+        assert_eq!(e.project(), p);
+        run(&e, json!({"op":"undo"}));
+        assert_eq!(e.project(), before);
     }
 
     #[test]
