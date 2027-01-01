@@ -376,6 +376,7 @@ impl Engine {
                 })
             }
             "repeat_layout" => self.edit(cmd, |p| Ok(json!(layout::repeat(p, cmd)?))),
+            "timed_layout" => self.edit(cmd, |p| Ok(json!(layout::timed(p, cmd)?))),
             "fill_column" => self.edit(cmd, |p| Ok(json!(layout::fill(p, cmd)?))),
             "draw_split" => {
                 let (scene, cell): (usize, usize) = (arg(cmd, "scene")?, arg(cmd, "cell")?);

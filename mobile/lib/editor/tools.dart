@@ -503,6 +503,20 @@ class Tools {
     }, chips: <double>[1, 1.5, 2, 3, 4, 5].where((x) => x * 1000 <= room).toList());
   }
 
+  bool _onePicture(Json scene) => (scene['cells'] as List).where((cell) => cell['media'] != null).length == 1;
+
+  Future<void> _timedLayout(int first, {int? end, String? template}) async {
+    c.pause();
+    final count = await _run('timed_layout', {
+      'start': first,
+      if (template == null) 'from_next': true else ...layoutArgs(template),
+      if (end != null) 'end': end,
+    });
+    if (count is! int || !context.mounted) return;
+    c.select(Sel.scene, scene: first);
+    c.seek(c.project.sceneStart(first));
+  }
+
   Future<void> sceneTemplate() async {
     final i = _scene;
     if (i == null) return;
@@ -549,6 +563,8 @@ class Tools {
     final firstEmpty = List.generate(templateCells[t]!, (k) => k).where((k) => k >= cells.length || cells[k]['media'] == null).firstOrNull;
     if (firstEmpty == null || !context.mounted) return;
     final hasNext = i + 1 < c.project.scenes.length;
+    final timed = _onePicture(c.project.scenes[i]) && hasNext && _onePicture(c.project.scenes[i + 1]);
+    final following = timed ? c.project.scenes.skip(i + 1).take(templateCells[t]! - 1).takeWhile(_onePicture).length : 0;
     final how = await showModalBottomSheet<String>(
       context: context,
       builder: (context) => SafeArea(
@@ -560,8 +576,8 @@ class Tools {
             if (hasNext)
               ListTile(
                 leading: const Icon(Icons.low_priority),
-                title: const Text('다음 장면의 사진으로 채우기'),
-                subtitle: const Text('뒤 장면들이 앞으로 당겨집니다'),
+                title: Text(timed ? '뒤 사진 $following장 합치기' : '다음 장면의 사진으로 채우기'),
+                subtitle: Text(timed ? '원래 시작 시간에 한 장씩 등장 · 자막 시간 유지' : '다음 장면에서 빈칸으로 사진을 옮겨요'),
                 onTap: () => Navigator.pop(context, 'next'),
               ),
             ListTile(leading: const Icon(Icons.crop_free), title: const Text('나중에 (미리보기의 + 를 눌러 넣기)'), onTap: () => Navigator.pop(context)),
@@ -570,7 +586,10 @@ class Tools {
       ),
     );
     if (how == 'gallery') await fillCells(i, firstEmpty);
-    if (how == 'next') await _run('fill_from_next', {'index': i});
+    if (how == 'next') {
+      if (timed) return _timedLayout(i);
+      await _run('fill_from_next', {'index': i});
+    }
   }
 
   Future<void> replacePhoto() async {
@@ -731,16 +750,21 @@ class Tools {
     final reference = source ?? range?.$1 ?? project.sceneAt(c.playhead.value);
     final copy = reference != null && sceneRegions(project.scenes[reference]).length > 1;
     final regroup = ValueNotifier(false);
+    final timed = range != null && _rangeCount > 1 && project.scenes.getRange(first, range.$2 + 1).every(_onePicture);
     final t = await pickTemplate(
       context,
       range == null ? '전체 장면 배치' : '선택한 $_rangeCount개 장면 배치',
       regroup: project.scenes.any((s) => !isEmptyScene(s)) ? regroup : null,
+      timedCount: timed ? _rangeCount : null,
       copyLayout: copy,
       blank: project.scenes.isEmpty,
     );
     final pack = regroup.value;
     regroup.dispose();
     if (t == null || !context.mounted) return;
+    if (range != null && t.startsWith('timed:')) {
+      return _timedLayout(first, end: range.$2, template: t.substring(6));
+    }
     final args = <String, Object?>{
       if (range != null) ...{'start': first, 'end': range.$2},
       if (t == '__copy') 'source': reference else ...layoutArgs(t),
@@ -1285,6 +1309,7 @@ Future<String?> pickTemplate(
   ValueNotifier<bool>? onePhoto,
   bool allScenes = false,
   ValueNotifier<bool>? regroup,
+  int? timedCount,
   bool copyLayout = false,
   bool blank = false,
 }) {
@@ -1304,6 +1329,13 @@ Future<String?> pickTemplate(
                 title: const Text('전체 장면 배치'),
                 onTap: () => Navigator.pop(context, '__all'),
               ),
+            if (timedCount != null && templateCells.containsValue(timedCount)) ...[
+              Text('$timedCount장 합치기 · 원래 시간에 한 장씩 등장', style: const TextStyle(color: Colors.tealAccent)),
+              const SizedBox(height: 10),
+              _TemplateChoices(templates.keys.where((t) => templateCells[t] == timedCount), timed: true),
+              const Divider(height: 1),
+              const _SheetTitle('각 장면에 따로 적용'),
+            ],
             if (regroup != null)
               ValueListenableBuilder<bool>(
                 valueListenable: regroup,
@@ -1341,29 +1373,38 @@ Future<String?> pickTemplate(
                 subtitle: const Text('직선·대각선·곡선으로 계속 나누기'),
                 onTap: () => Navigator.pop(context, '__draw'),
               ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              child: Wrap(
-                spacing: 14,
-                runSpacing: 14,
-                children: [
-                  for (final t in templates.keys.where((t) => !blank || t != "Single"))
-                    InkWell(
-                      onTap: () => Navigator.pop(context, t),
-                      child: Column(
-                        children: [
-                          SizedBox(width: 54, height: 54, child: CustomPaint(painter: _TemplateIcon(t))),
-                          const SizedBox(height: 4),
-                          Text(templates[t]!, style: const TextStyle(fontSize: 11)),
-                        ],
-                      ),
-                    ),
-                ],
-              ),
-            ),
+            _TemplateChoices(templates.keys.where((t) => !blank || t != 'Single')),
           ],
         ),
       ),
+    ),
+  );
+}
+
+class _TemplateChoices extends StatelessWidget {
+  const _TemplateChoices(this.options, {this.timed = false});
+  final Iterable<String> options;
+  final bool timed;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+    child: Wrap(
+      spacing: 14,
+      runSpacing: 14,
+      children: [
+        for (final t in options)
+          InkWell(
+            onTap: () => Navigator.pop(context, timed ? 'timed:$t' : t),
+            child: Column(
+              children: [
+                SizedBox(width: 54, height: 54, child: CustomPaint(painter: _TemplateIcon(t))),
+                const SizedBox(height: 4),
+                Text(templates[t]!, style: const TextStyle(fontSize: 11)),
+              ],
+            ),
+          ),
+      ],
     ),
   );
 }

@@ -51,6 +51,14 @@ impl Project {
         let mut at = 0;
         let mut cuts = HashSet::from([0]);
         for scene in &self.scenes {
+            // A timed split still has the original cuts as per-cell entrances.
+            if scene.cell_count() > 1 {
+                for t in scene.cells.iter().filter_map(|c| c.entrance?.start_ms) {
+                    if t > 0 && (t as u64) < scene.duration_ms {
+                        cuts.insert(at + t as u64);
+                    }
+                }
+            }
             at += scene.duration_ms;
             cuts.insert(at);
         }

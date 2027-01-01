@@ -74,6 +74,73 @@ impl Layout {
     }
 }
 
+// A range becomes cumulative split screens. Unlike regroup, every original
+// cut is represented by a cell entrance, even if the cut is an SRT boundary.
+pub(super) fn timed(p: &mut Project, cmd: &Value) -> Result<usize, String> {
+    let start: usize = arg(cmd, "start")?;
+    let first = p.scenes.get(start).ok_or("시작 장면을 확인해 주세요")?;
+    let single = |s: &Scene| s.cells.iter().filter(|c| c.media.is_some()).count() == 1;
+    let (layout, end) = if opt(cmd, "from_next").unwrap_or(false) {
+        let count = p.scenes[start..].iter().take(first.cell_count()).take_while(|s| single(s)).count();
+        if count < 2 {
+            return Err("바로 다음에 사진 한 장이 있는 장면이 필요해요".into());
+        }
+        (Layout::from_scene(first), start + count - 1)
+    } else {
+        (Layout::read(cmd)?, arg::<usize>(cmd, "end")?)
+    };
+    let per = if layout.regions.is_empty() { layout.template.cell_count() } else { layout.regions.len() };
+    let selected = p.scenes.get(start..=end).ok_or("장면 범위를 확인해 주세요")?;
+    if per < 2 || selected.len() < 2 || !selected.iter().all(single) {
+        return Err("사진이 한 장씩 있는 연속 장면을 선택해 주세요".into());
+    }
+    let mut result = Vec::new();
+    for group in selected.chunks(per) {
+        let mut scene = group[0].clone();
+        let last = group.last().unwrap();
+        scene.template = layout.template;
+        scene.ratio = layout.ratio;
+        scene.regions.clone_from(&layout.regions);
+        scene.cells.clear();
+        scene.duration_ms = 0;
+        scene.fade_out_ms = last.fade_out_ms;
+        scene.fade_out_photo_only = last.fade_out_photo_only;
+        for source in group {
+            let mut cell = source.cells.iter().find(|c| c.media.is_some()).unwrap().clone();
+            cell.full_frame = false;
+            cell.entrance_order = scene.cells.len() as u32;
+            cell.entrance = Some(mv_core::CellEntrance { start_ms: Some(scene.duration_ms as i64), fade_ms: Some(0) });
+            scene.cells.push(cell);
+            scene.duration_ms += source.duration_ms;
+        }
+        scene.region_fill_initialized = false;
+        scene.init_region_fill();
+        result.push(scene);
+    }
+    // Only splice the requested interval after verifying the original absolute
+    // start of every photo and the end shared with the untouched suffix.
+    let mut originals = selected.iter();
+    let mut expected = 0;
+    let mut actual = 0;
+    for scene in &result {
+        for cell in &scene.cells {
+            let old = originals.next().ok_or("원래 장면을 확인해 주세요")?;
+            let offset = cell.entrance.and_then(|e| e.start_ms).unwrap_or(-1);
+            if offset < 0 || actual + offset as u64 != expected || !old.cells.iter().any(|c| c.media == cell.media) {
+                return Err("원래 사진의 시작 시간을 유지할 수 없어요".into());
+            }
+            expected += old.duration_ms;
+        }
+        actual += scene.duration_ms;
+    }
+    if originals.next().is_some() || expected != actual {
+        return Err("원래 구간 길이를 유지할 수 없어요".into());
+    }
+    let count = result.len();
+    p.scenes.splice(start..=end, result);
+    Ok(count)
+}
+
 pub(super) fn repeat(p: &mut Project, cmd: &Value) -> Result<usize, String> {
     let layout = if let Some(index) = opt::<usize>(cmd, "source") {
         Layout::from_scene(p.scenes.get(index).ok_or("원본 장면이 없어요")?)
@@ -160,6 +227,82 @@ mod tests {
 
     fn name(p: &Project, i: usize, k: usize) -> &str {
         &p.media(p.scenes[i].cells[k].media.unwrap()).unwrap().name
+    }
+
+    fn timed_project() -> Engine {
+        let e = Engine::default();
+        run(&e, json!({"op":"new","width":90,"height":160}));
+        let mut p = (*e.project()).clone();
+        let mut at = 0;
+        for (name, duration) in [("intro", 350), ("a", 500), ("b", 700), ("c", 920), ("next", 2100)] {
+            let id = p.add_media(name, name, MediaKind::Image, None);
+            let mut scene = p.new_scene(mv_core::Template::Single, vec![p.new_cell(id)]);
+            scene.duration_ms = duration;
+            p.scenes.push(scene);
+            p.lyrics.push(mv_core::Lyric { start_ms: at, end_ms: at + duration, text: name.into() });
+            at += duration;
+        }
+        e.replace(p);
+        e
+    }
+
+    #[test]
+    fn timed_layout_and_next_preserve_srt_cuts_and_undo() {
+        for from_next in [false, true] {
+            let e = timed_project();
+            if from_next {
+                run(&e, json!({"op":"set_template","index":1,"template":"Columns3"}));
+            }
+            let before = e.project();
+            let result = run(&e, json!({"op":"timed_layout","start":1,"end":3,"template":"Columns3","from_next":from_next}));
+            assert_eq!(result, 1);
+            let p = e.project();
+            assert_eq!(p.scenes.len(), 3);
+            assert_eq!(p.scenes[0], before.scenes[0]);
+            assert_eq!(p.scenes[2], before.scenes[4]);
+            assert_eq!(p.scene_start_ms(2), before.scene_start_ms(4));
+            assert_eq!(p.total_ms(), before.total_ms());
+            assert_eq!(p.lyrics, before.lyrics);
+            assert_eq!(p.cue_edges(), before.cue_edges());
+            let scene = &p.scenes[1];
+            assert_eq!(scene.duration_ms, 2120);
+            assert_eq!([0, 1, 2].map(|k| name(&p, 1, k)), ["a", "b", "c"]);
+            for (k, t) in [0, 500, 1200].into_iter().enumerate() {
+                let entrance = scene.cells[k].entrance.unwrap();
+                assert_eq!(entrance.start_ms, Some(t));
+                assert_eq!(scene.cells[k].entrance_order, k as u32);
+                let fade = scene.entrance_fade_ms(k, 30);
+                if t > 0 {
+                    assert_eq!(entrance.opacity(t as u64 - 1, fade), 0.0);
+                }
+                assert_eq!(entrance.opacity(t as u64, fade), 1.0);
+                assert_eq!(entrance.opacity(2119, fade), 1.0);
+            }
+            let saved = mv_core::io::from_json(&mv_core::io::to_json(&p).unwrap()).unwrap();
+            assert_eq!(saved.scenes, p.scenes);
+            let bad = e.call(&json!({"op":"remove_scenes","indices":[0]}));
+            assert!(bad.get("error").is_some());
+            assert_eq!(e.project(), p);
+            run(&e, json!({"op":"undo"}));
+            assert_eq!(e.project(), before);
+            run(&e, json!({"op":"redo"}));
+            assert_eq!(e.project(), p);
+        }
+    }
+
+    #[test]
+    fn timed_split_does_not_consume_empty_or_already_grouped_shots() {
+        let e = timed_project();
+        run(&e, json!({"op":"clear_scenes","indices":[2]}));
+        let before = e.project();
+        let cmd = json!({"op":"timed_layout","start":1,"end":3,"template":"Rows3"});
+        assert!(e.call(&cmd).get("error").is_some());
+        assert_eq!(e.project(), before);
+        run(&e, json!({"op":"undo"}));
+        run(&e, json!({"op":"timed_layout","start":1,"end":2,"template":"Rows2"}));
+        let paired = e.project();
+        assert!(e.call(&cmd).get("error").is_some());
+        assert_eq!(e.project(), paired);
     }
 
     #[test]

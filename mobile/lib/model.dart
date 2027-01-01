@@ -203,7 +203,19 @@ extension ProjectJson on Json {
     final ends = <int>{};
     if (lyrics.isNotEmpty) {
       var t = 0;
-      final cuts = {0, for (final s in scenes) (t += s['duration_ms'] as int)};
+      final cuts = {0};
+      for (final s in scenes) {
+        final duration = s['duration_ms'] as int;
+        final cells = (s['cells'] as List?) ?? const [];
+        if (cells.length > 1) {
+          for (final cell in cells) {
+            final offset = cell['entrance']?['start_ms'] as int?;
+            if (offset != null && offset > 0 && offset < duration) cuts.add(t + offset);
+          }
+        }
+        t += duration;
+        cuts.add(t);
+      }
       for (final l in lyrics) {
         final a = l['start_ms'] as int;
         final b = l['end_ms'] as int;
