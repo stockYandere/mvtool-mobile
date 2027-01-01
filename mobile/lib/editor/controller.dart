@@ -533,7 +533,7 @@ class EditorController extends ChangeNotifier {
       final wav = scratch == null ? null : '${scratch.path}/source.wav';
       var loaded = false;
       try {
-        final info = await engine.call('audio_info', {if (wav != null) 'preview_wav': wav});
+        final info = await engine.call('audio_info', {'preview_wav': ?wav});
         if (generation != _audioGeneration) return;
         peaks = ((info['peaks'] as List?) ?? const []).cast<int>();
         peakMs = (info['bucket_ms'] as int?) ?? 50;
