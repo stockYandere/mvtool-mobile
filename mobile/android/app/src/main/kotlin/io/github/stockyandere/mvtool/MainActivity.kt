@@ -288,13 +288,19 @@ class MainActivity : FlutterActivity() {
             }
             "playerLoad" -> {
                 player?.release()
+                player = null
                 playerSeeking = false
-                player = MediaPlayer().apply {
-                    setOnSeekCompleteListener { if (it === player) playerSeeking = false }
-                    setDataSource(call.argument<String>("path"))
-                    prepare()
+                val next = MediaPlayer()
+                try {
+                    next.setOnSeekCompleteListener { if (it === player) playerSeeking = false }
+                    next.setDataSource(call.argument<String>("path"))
+                    next.prepare()
+                    player = next
+                } catch (failure: Exception) {
+                    next.release()
+                    throw failure
                 }
-                result.success(player?.duration ?: 0)
+                result.success(next.duration)
             }
             "playerPlay" -> {
                 player?.let { p ->

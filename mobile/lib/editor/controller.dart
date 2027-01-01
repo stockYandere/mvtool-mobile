@@ -55,6 +55,7 @@ class EditorController extends ChangeNotifier {
   List<int> peaks = const [];
   int peakMs = 50;
   String? _loadedMusic;
+  int _audioGeneration = 0;
 
   String? _savedStyle;
   static Json? _recentStyle;
@@ -509,23 +510,60 @@ class EditorController extends ChangeNotifier {
     if (path == _loadedMusic) return;
     _loadedMusic = path;
     peaks = const [];
+    final generation = ++_audioGeneration;
+    await Native.playerRelease();
+    if (generation != _audioGeneration) return;
     if (path == null) {
-      await Native.playerRelease();
       notifyListeners();
       return;
     }
+    // Share the decoded source with export, including VBR seeks and padding.
+    // MediaPlayer keeps an open descriptor after prepare(), so the temporary
+    // name can be unlinked immediately. Fall back when cache space is low.
+    Directory? scratch;
     try {
-      await Native.playerLoad(path);
-    } catch (_) {
-      // Preview without sound; the export still decodes the file itself.
+      if (Native.android) {
+        try {
+          scratch = await Directory.systemTemp.createTemp('mvtool-pcm-');
+        } on FileSystemException {
+          // The original music can still be played.
+        }
+      }
+      if (generation != _audioGeneration) return;
+      final wav = scratch == null ? null : '${scratch.path}/source.wav';
+      var loaded = false;
+      try {
+        final info = await engine.call('audio_info', {if (wav != null) 'preview_wav': wav});
+        if (generation != _audioGeneration) return;
+        peaks = ((info['peaks'] as List?) ?? const []).cast<int>();
+        peakMs = (info['bucket_ms'] as int?) ?? 50;
+        if (info['preview'] == true && wav != null) {
+          try {
+            await Native.playerLoad(wav);
+            loaded = true;
+          } catch (_) {
+            // This device could not open the PCM cache.
+          }
+        }
+      } on EngineError {
+        // Android may still be able to open the original file.
+      }
+      if (!loaded && generation == _audioGeneration) {
+        try {
+          await Native.playerLoad(path);
+        } catch (_) {
+          // Preview without sound.
+        }
+      }
+    } finally {
+      try {
+        await scratch?.delete(recursive: true);
+      } on FileSystemException {
+        // Android may have reclaimed the cache already.
+      }
     }
-    try {
-      final info = await engine.call('audio_info');
-      peaks = ((info['peaks'] as List?) ?? const []).cast<int>();
-      peakMs = (info['bucket_ms'] as int?) ?? 50;
-    } on EngineError {
-      peaks = const [];
-    }
+    if (generation != _audioGeneration) return;
+    if (playing) _restartMusic();
     notifyListeners();
   }
 
@@ -689,6 +727,7 @@ class EditorController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _audioGeneration++;
     _clock.reset(playhead.value);
     _ticker?.dispose();
     _saveTimer?.cancel();

@@ -2,6 +2,7 @@
 //! (trim, delay, fades, volume) mixed in Rust so every phone gets the same result.
 
 use std::fs::File;
+use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use mv_core::Project;
@@ -69,6 +70,34 @@ pub fn decode(path: &Path) -> Result<AudioData, String> {
     Ok(AudioData { sample_rate: rate, channels: 2, samples })
 }
 
+fn pcm16(v: f32) -> [u8; 2] {
+    ((v.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes()
+}
+
+/// Seek on the exact PCM used by the waveform and mixdown. Android's own
+/// compressed-file decoder can use different priming and VBR seek offsets.
+pub fn preview_wav(audio: &AudioData, path: &Path) -> std::io::Result<()> {
+    let bytes = u32::try_from(audio.frames() * 4).ok().filter(|n| *n <= u32::MAX - 36);
+    let size = bytes.ok_or_else(|| std::io::Error::other("WAV size exceeded"))?;
+    let mut out = BufWriter::new(File::create_new(path)?);
+    out.write_all(b"RIFF")?;
+    out.write_all(&(36 + size).to_le_bytes())?;
+    out.write_all(b"WAVEfmt ")?;
+    out.write_all(&16u32.to_le_bytes())?;
+    out.write_all(&1u16.to_le_bytes())?;
+    out.write_all(&2u16.to_le_bytes())?;
+    out.write_all(&audio.sample_rate.to_le_bytes())?;
+    out.write_all(&(audio.sample_rate * 4).to_le_bytes())?;
+    out.write_all(&4u16.to_le_bytes())?;
+    out.write_all(&16u16.to_le_bytes())?;
+    out.write_all(b"data")?;
+    out.write_all(&size.to_le_bytes())?;
+    for &sample in &audio.samples {
+        out.write_all(&pcm16(sample))?;
+    }
+    out.flush()
+}
+
 /// The soundtrack of the exported video, as 16-bit stereo PCM at the music's
 /// sample rate: the same chain as the desktop export (trim, fade in, delay,
 /// volume, fade out at the end of the video, silence after).
@@ -91,14 +120,16 @@ impl<'a> Mixdown<'a> {
         let (start_ms, end_ms) = project.audio_range()?;
         let rate = audio.sample_rate as u64;
         let frames = |ms: u64| (ms * rate / 1000) as usize;
-        let mut at = 0;
+        // Convert absolute boundaries once. Rounding each splice length
+        // down independently would accumulate an error at 44.1 kHz.
+        let mut cursor = start_ms;
         let parts = project
             .audio_parts()
             .iter()
             .map(|p| {
-                let part = (at, frames(p.start_ms), frames(p.len()));
-                at += part.2;
-                part
+                let at = frames(cursor);
+                cursor += p.len();
+                (at - frames(start_ms), frames(p.start_ms), frames(cursor) - at)
             })
             .collect();
         let total_ms = project.total_ms();
@@ -168,9 +199,8 @@ impl<'a> Mixdown<'a> {
             } else {
                 (0.0, 0.0)
             };
-            let to_i16 = |v: f32| ((v.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes();
-            chunk[..2].copy_from_slice(&to_i16(l));
-            chunk[2..].copy_from_slice(&to_i16(r));
+            chunk[..2].copy_from_slice(&pcm16(l));
+            chunk[2..].copy_from_slice(&pcm16(r));
         }
         n
     }
@@ -231,6 +261,44 @@ mod tests {
         assert_eq!(at(500), 0);
         assert_eq!(at(1500), (0.2f32 * 32767.0).round() as i16, "second 1-2 was cut, so 2 s plays at 1 s");
         assert!(at(1000) < at(1500), "softened at the join");
+    }
+
+    #[test]
+    fn many_splices_keep_their_absolute_sample_positions() {
+        let mut p = Project::new(100, 100);
+        let song = p.add_media("s", "/s.mp3", MediaKind::Audio, Some(20_000));
+        let mut track = AudioTrack { media: song, timeline_start_ms: 17, ..AudioTrack::default() };
+        for i in 0..100 {
+            track.parts.push(mv_core::AudioPart { start_ms: i * 150, end_ms: i * 150 + 109 });
+        }
+        p.audio = Some(track);
+        let audio = tone(44_100, 20);
+        let m = Mixdown::new(&p, &audio).unwrap();
+        for i in 0..100 {
+            let boundary = (17 + i * 109) * 44_100 / 1000;
+            assert_eq!(m.source(boundary), Some(i * 150 * 44_100 / 1000));
+        }
+        assert_eq!(m.source((17 + 10_900) * 44_100 / 1000), None);
+    }
+
+    #[test]
+    fn preview_and_mixdown_use_the_same_samples() {
+        let mut p = Project::new(100, 100);
+        let img = p.add_media("a", "/a.png", MediaKind::Image, None);
+        p.insert_images(0, &[img], Template::Single);
+        p.set_scene_duration(0, 1000);
+        let song = p.add_media("s", "/s.mp3", MediaKind::Audio, Some(1000));
+        p.audio = Some(AudioTrack { media: song, fade_out_ms: 0, ..AudioTrack::default() });
+        let mut audio = tone(44_100, 1);
+        audio.samples[63_331] = 0.9;
+        let path = std::env::temp_dir().join(format!("mvtool-preview-{}.wav", std::process::id()));
+        preview_wav(&audio, &path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(decode(&path).unwrap().frames(), audio.frames());
+        std::fs::remove_file(path).unwrap();
+        let mut pcm = vec![0; audio.frames() * 4];
+        Mixdown::new(&p, &audio).unwrap().fill(0, &mut pcm);
+        assert_eq!(&bytes[44..], pcm.as_slice());
     }
 
     #[test]

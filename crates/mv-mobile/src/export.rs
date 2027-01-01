@@ -33,6 +33,16 @@ pub struct Export {
     ready: VecDeque<(u64, Pixmap)>,
 }
 
+// Sample at the midpoint of each display interval. A cut between two frame
+// timestamps then lands on the closer one instead of always rounding up.
+// Keep the first frame at zero and never sample beyond the last project ms.
+fn render_ms(frame: u64, fps: u64, duration_ms: u64) -> u64 {
+    if frame == 0 {
+        return 0;
+    }
+    ((frame * 1000 + 500) / fps).min(duration_ms.saturating_sub(1))
+}
+
 impl Export {
     /// Fails with the list of pictures that are gone.
     pub fn new(project: Arc<Project>, song: Option<Arc<Song>>, width: u32, height: u32, fps: u32) -> Result<Export, String> {
@@ -83,7 +93,9 @@ impl Export {
             let batch = (rayon::current_num_threads() as u64).clamp(4, 8);
             let end = (self.next + batch).min(self.frames);
             let fps = self.fps as u64;
-            let need = self.project.media_between(self.next * 1000 / fps, end * 1000 / fps);
+            let duration = self.project.total_ms();
+            let sample = |f| render_ms(f, fps, duration);
+            let need = self.project.media_between(sample(self.next), sample(end - 1));
             self.images.retain(&need);
             let failed = self.images.load(&self.project, &need);
             if !failed.is_empty() {
@@ -93,7 +105,7 @@ impl Export {
             let (w, h) = (self.width, self.height);
             let frames: Vec<(u64, Pixmap)> = (self.next..end)
                 .into_par_iter()
-                .map(|f| (f, renderer.frame(project, images, f * 1000 / fps, w, h, Quality::High)))
+                .map(|f| (f, renderer.frame(project, images, sample(f), w, h, Quality::High)))
                 .collect();
             self.ready.extend(frames);
             self.next = end;
@@ -170,6 +182,20 @@ mod tests {
         assert_eq!(y[0], 63);
         assert_eq!(uv[0], 102);
         assert_eq!(uv[2], 102);
+    }
+
+    #[test]
+    fn cuts_use_the_nearest_frame_even_late_in_a_song() {
+        for fps in [24, 30, 60] {
+            for cut in 134_000..144_000 {
+                let frame = (cut * fps + 499) / 1000;
+                assert!(render_ms(frame - 1, fps, 200_000) < cut);
+                assert!(render_ms(frame, fps, 200_000) >= cut);
+                assert!((frame * 1000).abs_diff(cut * fps) <= 500);
+            }
+            assert_eq!(render_ms(0, fps, 1001), 0);
+            assert_eq!(render_ms(fps, fps, 1001), 1000);
+        }
     }
 
     #[test]

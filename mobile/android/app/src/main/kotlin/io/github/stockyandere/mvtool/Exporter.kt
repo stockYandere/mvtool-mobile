@@ -2,6 +2,7 @@ package io.github.stockyandere.mvtool
 
 import android.content.ContentValues
 import android.content.Context
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -62,6 +63,75 @@ class Exporter(
         val rate = Native.exportInfo(job, 4).toInt()
         val total = Native.exportInfo(job, 5)
         if (rate <= 0 || total <= 0) return null
+        // A codec timestamp alone need not include AAC priming. Measure the
+        // actual codec at this sample rate without playing or saving the probe.
+        val delay = try {
+            val probe = encodePackets(AacTiming(AacProbe.LENGTH, rate, 0), true, AacProbe.Companion::fill)
+            measureDelay(probe, rate) ?: 0
+        } catch (e: Cancelled) {
+            throw e
+        } catch (_: Exception) {
+            // Decoder unavailable: keep the full source rather than guessing an offset.
+            0
+        }
+        return encodePackets(AacTiming(total, rate, delay), false) { first, data ->
+            Native.exportAudio(job, first, data)
+        }
+    }
+
+    private fun measureDelay(probe: EncodedAudio, rate: Int): Int? {
+        val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, 2)
+        format.setByteBuffer("csd-0", probe.format.getByteBuffer("csd-0")?.duplicate() ?: return null)
+        val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+        try {
+            codec.configure(format, null, null, 0)
+            codec.start()
+            val info = MediaCodec.BufferInfo()
+            val signal = AacProbe()
+            var next = 0
+            val deadline = SystemClock.elapsedRealtime() + 1500
+            while (SystemClock.elapsedRealtime() < deadline) {
+                if (cancelled()) throw Cancelled()
+                if (next <= probe.samples.size) {
+                    val index = codec.dequeueInputBuffer(1000)
+                    if (index >= 0) {
+                        val sample = probe.samples.getOrNull(next++)
+                        if (sample == null) {
+                            codec.queueInputBuffer(index, 0, 0, AacProbe.LENGTH * 1_000_000 / rate, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        } else {
+                            codec.getInputBuffer(index)!!.apply { clear(); put(sample.data) }
+                            codec.queueInputBuffer(index, 0, sample.data.size, sample.timeUs, 0)
+                        }
+                    }
+                }
+                val out = codec.dequeueOutputBuffer(info, 2000)
+                if (out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val f = codec.outputFormat
+                    if (f.getInteger(MediaFormat.KEY_CHANNEL_COUNT) != 2 || f.getInteger(MediaFormat.KEY_SAMPLE_RATE) != rate ||
+                        f.getInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT) != AudioFormat.ENCODING_PCM_16BIT
+                    ) return null
+                } else if (out >= 0) {
+                    try {
+                        if (info.size > 0) {
+                            val buf = codec.getOutputBuffer(out)!!
+                            signal.observe(slice(buf, info.offset, info.size).order(ByteOrder.LITTLE_ENDIAN))
+                        }
+                    } finally {
+                        codec.releaseOutputBuffer(out, false)
+                    }
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return signal.delay()
+                }
+            }
+            return null
+        } finally {
+            try { runCatching { codec.stop() } } finally { codec.release() }
+        }
+    }
+
+    private fun encodePackets(timing: AacTiming, probing: Boolean, read: (Long, ByteBuffer) -> Int): EncodedAudio {
+        val rate = timing.rate
+        val total = timing.inputFrames
+        var packet = 0
         val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, 2).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
             setInteger(MediaFormat.KEY_BIT_RATE, 192_000)
@@ -95,7 +165,7 @@ class Exporter(
                         val room = minOf(buf.remaining(), pcm.capacity(), 1024 * 4) / 4
                         check(room > 0) { "음악 인코더의 입력 버퍼가 너무 작습니다" }
                         pcm.limit(room * 4)
-                        val n = Native.exportAudio(job, done, pcm.slice())
+                        val n = timing.fill(done, pcm, read)
                         val timeUs = done * 1_000_000 / rate
                         if (n <= 0) {
                             codec.queueInputBuffer(index, 0, 0, timeUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -107,7 +177,7 @@ class Exporter(
                             codec.queueInputBuffer(index, 0, n * 4, timeUs, 0)
                             done += n
                             val step = done * 100 / total
-                            if (step != reported) {
+                            if (!probing && step != reported) {
                                 progress(0.01f + 0.089f * done.toFloat() / total)
                                 reported = step
                             }
@@ -135,7 +205,9 @@ class Exporter(
                                     buf.position(info.offset)
                                     buf.limit(info.offset + info.size)
                                     buf.get(bytes)
-                                    samples.add(Sample(bytes, info.presentationTimeUs, info.flags))
+                                    if (packet++ >= timing.skip && samples.size.toLong() < timing.packets) {
+                                        samples.add(Sample(bytes, timing.timeUs(samples.size), info.flags))
+                                    }
                                 }
                                 outputDone = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                             } finally {
@@ -153,7 +225,14 @@ class Exporter(
         } finally {
             try { runCatching { codec.stop() } } finally { codec.release() }
         }
-        return EncodedAudio(outFormat ?: error("음악 인코더가 출력 형식을 반환하지 않았습니다"), samples)
+        check(samples.size.toLong() == timing.packets) { "음악 인코더가 일부 구간을 반환하지 않았습니다" }
+        val output = outFormat ?: error("음악 인코더가 출력 형식을 반환하지 않았습니다")
+        // Already resolved into packet boundaries above. Avoid double trimming.
+        if (timing.skip > 0) {
+            output.removeKey("encoder-delay")
+            output.removeKey("encoder-padding")
+        }
+        return EncodedAudio(output, samples)
     }
 
     private fun slice(buf: ByteBuffer, offset: Int, length: Int): ByteBuffer {

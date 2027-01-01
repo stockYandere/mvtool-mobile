@@ -299,9 +299,10 @@ impl Engine {
             }
             "audio_info" => {
                 let Some(song) = self.song()? else { return Ok(json!({ "duration_ms": 0 })) };
+                let preview = opt::<String>(cmd, "preview_wav").is_some_and(|p| audio::preview_wav(&song.data, Path::new(&p)).is_ok());
                 let bucket_ms = 10;
                 let peaks: Vec<u8> = song.data.peaks(bucket_ms).iter().map(|p| (p.clamp(0.0, 1.0) * 255.0) as u8).collect();
-                Ok(json!({ "duration_ms": song.data.duration_ms(), "peaks": peaks, "bucket_ms": bucket_ms }))
+                Ok(json!({ "duration_ms": song.data.duration_ms(), "peaks": peaks, "bucket_ms": bucket_ms, "preview": preview }))
             }
             "column_slots" => {
                 let slots = layout::vacancies(&self.project(), arg(cmd, "scene")?, arg(cmd, "cell")?)?;
