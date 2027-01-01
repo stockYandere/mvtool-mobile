@@ -90,55 +90,46 @@ pub(super) fn timed(p: &mut Project, cmd: &Value) -> Result<usize, String> {
         (Layout::read(cmd)?, arg::<usize>(cmd, "end")?)
     };
     let per = if layout.regions.is_empty() { layout.template.cell_count() } else { layout.regions.len() };
-    let selected = p.scenes.get(start..=end).ok_or("장면 범위를 확인해 주세요")?;
-    if per < 2 || selected.len() < 2 || !selected.iter().all(single) {
+    if end >= p.scenes.len() || end <= start || per < 2 {
+        return Err("장면 범위를 확인해 주세요".into());
+    }
+    // One choice makes one scene. Extra selected shots stay at their original time.
+    let end = end.min(start + per - 1);
+    let selected = &p.scenes[start..=end];
+    if !selected.iter().all(single) {
         return Err("사진이 한 장씩 있는 연속 장면을 선택해 주세요".into());
     }
-    let mut result = Vec::new();
-    for group in selected.chunks(per) {
-        let mut scene = group[0].clone();
-        let last = group.last().unwrap();
-        scene.template = layout.template;
-        scene.ratio = layout.ratio;
-        scene.regions.clone_from(&layout.regions);
-        scene.cells.clear();
-        scene.duration_ms = 0;
-        scene.fade_out_ms = last.fade_out_ms;
-        scene.fade_out_photo_only = last.fade_out_photo_only;
-        for source in group {
-            let mut cell = source.cells.iter().find(|c| c.media.is_some()).unwrap().clone();
-            cell.full_frame = false;
-            cell.entrance_order = scene.cells.len() as u32;
-            cell.entrance = Some(mv_core::CellEntrance { start_ms: Some(scene.duration_ms as i64), fade_ms: Some(0) });
-            scene.cells.push(cell);
-            scene.duration_ms += source.duration_ms;
-        }
-        scene.region_fill_initialized = false;
-        scene.init_region_fill();
-        result.push(scene);
+    let mut scene = first.clone();
+    scene.template = layout.template;
+    scene.ratio = layout.ratio;
+    scene.regions = layout.regions;
+    scene.cells.clear();
+    scene.duration_ms = 0;
+    scene.fade_out_ms = p.scenes[end].fade_out_ms;
+    scene.fade_out_photo_only = p.scenes[end].fade_out_photo_only;
+    for source in selected {
+        let mut cell = source.cells.iter().find(|c| c.media.is_some()).unwrap().clone();
+        cell.full_frame = false;
+        cell.entrance_order = scene.cells.len() as u32;
+        cell.entrance = Some(mv_core::CellEntrance { start_ms: Some(scene.duration_ms as i64), fade_ms: Some(0) });
+        scene.cells.push(cell);
+        scene.duration_ms += source.duration_ms;
     }
-    // Only splice the requested interval after verifying the original absolute
-    // start of every photo and the end shared with the untouched suffix.
-    let mut originals = selected.iter();
+    scene.region_fill_initialized = false;
+    scene.init_region_fill();
+    // Verify each original cut, including the end shared with the untouched suffix.
     let mut expected = 0;
-    let mut actual = 0;
-    for scene in &result {
-        for cell in &scene.cells {
-            let old = originals.next().ok_or("원래 장면을 확인해 주세요")?;
-            let offset = cell.entrance.and_then(|e| e.start_ms).unwrap_or(-1);
-            if offset < 0 || actual + offset as u64 != expected || !old.cells.iter().any(|c| c.media == cell.media) {
-                return Err("원래 사진의 시작 시간을 유지할 수 없어요".into());
-            }
-            expected += old.duration_ms;
+    for (cell, old) in scene.cells.iter().zip(selected) {
+        if cell.entrance.and_then(|e| e.start_ms) != Some(expected as i64) || !old.cells.iter().any(|c| c.media == cell.media) {
+            return Err("원래 사진의 시작 시간을 유지할 수 없어요".into());
         }
-        actual += scene.duration_ms;
+        expected += old.duration_ms;
     }
-    if originals.next().is_some() || expected != actual {
+    if scene.cells.len() != selected.len() || expected != scene.duration_ms {
         return Err("원래 구간 길이를 유지할 수 없어요".into());
     }
-    let count = result.len();
-    p.scenes.splice(start..=end, result);
-    Ok(count)
+    p.scenes.splice(start..=end, [scene]);
+    Ok(1)
 }
 
 pub(super) fn repeat(p: &mut Project, cmd: &Value) -> Result<usize, String> {
@@ -288,6 +279,26 @@ mod tests {
             run(&e, json!({"op":"redo"}));
             assert_eq!(e.project(), p);
         }
+    }
+
+    #[test]
+    fn timed_layout_stops_at_capacity_or_leaves_a_vacancy() {
+        let e = timed_project();
+        let before = e.project();
+        run(&e, json!({"op":"timed_layout","start":1,"end":3,"template":"Rows2"}));
+        let two = e.project();
+        assert_eq!(two.scenes[1].duration_ms, 1200);
+        assert_eq!(two.scenes[2..], before.scenes[3..]);
+        assert_eq!(two.scene_start_ms(2), before.scene_start_ms(3));
+        run(&e, json!({"op":"undo"}));
+        run(&e, json!({"op":"timed_layout","start":1,"end":3,"template":"Grid4"}));
+        let four = e.project();
+        assert_eq!(four.scenes[1].cell_count(), 4);
+        assert_eq!(four.scenes[1].cells.len(), 3);
+        assert_eq!(four.scenes[2], before.scenes[4]);
+        assert_eq!(four.lyrics, before.lyrics);
+        assert_eq!(four.total_ms(), before.total_ms());
+        assert_eq!(run(&e, json!({"op":"column_slots","scene":1,"cell":3})), 1);
     }
 
     #[test]

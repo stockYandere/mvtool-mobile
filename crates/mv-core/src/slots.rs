@@ -41,6 +41,51 @@ impl Project {
         }
     }
 
+    /// Close a genuinely unused interval across tracks. Do not trim a music
+    /// source, a subtitle, a sticker or a title when only empty video was selected.
+    pub fn close_gap(&mut self, first: usize, last: usize) -> Result<u64, String> {
+        let range = self.scenes.get(first..=last).ok_or("빈칸을 다시 선택해 주세요")?;
+        if range.is_empty() || range.iter().any(|s| !s.is_empty()) {
+            return Err("사진이 없는 빈칸만 선택해 주세요".into());
+        }
+        let start = self.scene_start_ms(first);
+        let length: u64 = range.iter().map(|s| s.duration_ms).sum();
+        let end = start + length;
+        let overlaps = |a: u64, b: u64| a < end && b > start;
+        if let Some(audio) = &self.audio
+            && audio.timeline_start_ms < end
+            && self.audio_range().is_none_or(|(_, b)| b > start)
+        {
+            return Err("이 구간에 음악이 있어요. 음악이 시작되기 전 빈칸만 선택해 주세요".into());
+        }
+        if self.lyrics.iter().any(|l| overlaps(l.start_ms, l.end_ms)) {
+            return Err("이 구간에 자막이 있어요. 자막과 겹치지 않는 빈칸을 선택해 주세요".into());
+        }
+        if self.overlays.iter().any(|o| overlaps(o.start_ms, o.end_ms)) {
+            return Err("이 구간에 글자나 스티커가 있어요. 겹치지 않는 빈칸을 선택해 주세요".into());
+        }
+        self.scenes.drain(first..=last);
+        if let Some(a) = &mut self.audio
+            && a.timeline_start_ms >= end
+        {
+            a.timeline_start_ms -= length;
+        }
+        if let Some(beat) = &mut self.beat
+            && beat.offset_ms >= end
+        {
+            beat.offset_ms -= length;
+        }
+        for l in self.lyrics.iter_mut().filter(|l| l.start_ms >= end) {
+            l.start_ms -= length;
+            l.end_ms -= length;
+        }
+        for o in self.overlays.iter_mut().filter(|o| o.start_ms >= end) {
+            o.start_ms -= length;
+            o.end_ms -= length;
+        }
+        Ok(length)
+    }
+
     /// Infer anchors from exact boundaries, including old projects and cues
     /// split into multiple shots. A lone snap to an unrelated line isn't a lock.
     pub fn cue_edges(&self) -> std::collections::HashSet<u64> {

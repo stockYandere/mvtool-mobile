@@ -387,12 +387,26 @@ class Tools {
     c.select(Sel.scene, scene: r, cell: 0);
   }
 
-  /// Takes the photo out and leaves an empty slot, so later timing stays; an
-  /// empty slot itself is removed (the rest moves up).
+  bool get _emptyRange {
+    final range = c.range;
+    return range != null && c.project.scenes.getRange(range.$1, range.$2 + 1).every(isEmptyScene);
+  }
+
+  Future<void> _closeGap(int first, int last) async {
+    c.pause();
+    final at = c.project.sceneStart(first);
+    final pos = c.playhead.value;
+    final removed = await _run('close_gap', {'first': first, 'last': last});
+    if (removed is! int || !context.mounted) return;
+    c.deselect();
+    c.seek(pos <= at ? pos : (pos - removed).clamp(at, pos));
+  }
+
+  /// Filled scenes keep their time. Only an already empty selection closes the gap.
   Future<void> deleteScene() async {
     final i = _scene;
     if (i == null) return;
-    if (isEmptyScene(c.project.scenes[i])) return pullOut();
+    if (isEmptyScene(c.project.scenes[i])) return _closeGap(i, i);
     await _run('clear_scenes', {
       'indices': [i],
     });
@@ -837,6 +851,7 @@ class Tools {
   Future<void> rangeDelete() async {
     final r = c.range;
     if (r == null) return;
+    if (_emptyRange) return _closeGap(r.$1, r.$2);
     await _run('clear_scenes', {
       'indices': [for (var i = r.$1; i <= r.$2; i++) i],
     });
@@ -1050,7 +1065,7 @@ class Tools {
             ToolItem(ToolCode.fill, () => fillGap(c.scene!, c.cell ?? 0)),
             ToolItem(ToolCode.split, split),
             ToolItem(ToolCode.layout, sceneTemplate),
-            ToolItem(ToolCode.gapDelete, deleteScene, enabled: !beforeCue),
+            ToolItem(ToolCode.gapDelete, deleteScene),
           ];
         }
         return [
@@ -1074,7 +1089,7 @@ class Tools {
       case Sel.range:
         return [
           ToolItem(ToolCode.all, () => c.selectRange(0, c.project.scenes.length - 1)),
-          ToolItem(ToolCode.delete, rangeDelete, customLabel: '삭제 ($_rangeCount)'),
+          ToolItem(ToolCode.delete, rangeDelete, customLabel: _emptyRange ? '빈 곳 없애기' : '삭제 ($_rangeCount)'),
           ToolItem(ToolCode.cancel, c.deselect),
           ToolItem(ToolCode.layout, rangeTemplate),
           ToolItem(ToolCode.order, () => openPhotoOrder(context, c, from: c.range?.$1, to: c.range?.$2)),
@@ -1083,7 +1098,7 @@ class Tools {
           ToolItem(ToolCode.rangeTransition, rangeTransition, enabled: (c.range?.$2 ?? 0) > 0),
           ToolItem(ToolCode.look, rangeLook),
           ToolItem(ToolCode.clearEffects, rangeClean),
-          ToolItem(ToolCode.pullOut, rangePullOut, enabled: !beforeCue),
+          if (!_emptyRange) ToolItem(ToolCode.pullOut, rangePullOut, enabled: !beforeCue),
         ];
       case Sel.audio:
         return [
@@ -1329,10 +1344,17 @@ Future<String?> pickTemplate(
                 title: const Text('전체 장면 배치'),
                 onTap: () => Navigator.pop(context, '__all'),
               ),
-            if (timedCount != null && templateCells.containsValue(timedCount)) ...[
-              Text('$timedCount장 합치기 · 원래 시간에 한 장씩 등장', style: const TextStyle(color: Colors.tealAccent)),
+            if (timedCount != null) ...[
+              const Text('한 장면에 합치기 · 원래 시간에 한 장씩 등장', style: TextStyle(color: Colors.tealAccent)),
+              const SizedBox(height: 4),
+              const Text('남는 칸은 비우고, 넘치는 사진은 뒤에 그대로 둬요.', style: TextStyle(fontSize: 12, color: Colors.white70)),
               const SizedBox(height: 10),
-              _TemplateChoices(templates.keys.where((t) => templateCells[t] == timedCount), timed: true),
+              _TemplateChoices([
+                for (final t in templates.keys)
+                  if (templateCells[t] == timedCount) t,
+                for (final t in templates.keys)
+                  if (t != 'Single' && templateCells[t] != timedCount) t,
+              ], timed: true),
               const Divider(height: 1),
               const _SheetTitle('각 장면에 따로 적용'),
             ],

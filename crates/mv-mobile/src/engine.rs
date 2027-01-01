@@ -760,6 +760,10 @@ impl Engine {
                     Ok(Value::Null)
                 })
             }
+            "close_gap" => {
+                let (first, last) = (arg(cmd, "first")?, arg(cmd, "last")?);
+                self.edit(cmd, |p| Ok(json!(p.close_gap(first, last)?)))
+            }
             "remove_scenes" => {
                 let indices: Vec<usize> = arg(cmd, "indices")?;
                 self.edit(cmd, |p| {
@@ -1379,6 +1383,44 @@ mod tests {
         assert_eq!(e.project(), p);
         run(&e, json!({"op":"undo"}));
         assert_eq!(e.project(), before);
+    }
+
+    #[test]
+    fn closing_leading_blank_moves_all_tracks_once_without_trimming_the_song() {
+        let e = instrumental_project();
+        let mut p = (*e.project()).clone();
+        let song = p.add_media("song", "song.ogg", MediaKind::Audio, Some(12000));
+        p.set_audio(song);
+        let a = p.audio.as_mut().unwrap();
+        a.timeline_start_ms = 1013;
+        a.source_start_ms = 500;
+        a.length_ms = Some(8007);
+        p.beat = Some(mv_core::Beat { bpm: 120.0, offset_ms: 1234 });
+        p.overlays.push(mv_core::Overlay { start_ms: 1013, end_ms: 2013, text: Some("title".into()), ..Default::default() });
+        e.replace(p);
+        let before = e.project();
+        let reply = run(&e, json!({"op":"close_gap","first":0,"last":0}));
+        assert_eq!(reply["result"], 1013);
+        let after = e.project();
+        assert_eq!(after.scenes, before.scenes[1..]);
+        assert_eq!(after.audio_range(), Some((0, 8007)));
+        assert_eq!(after.audio_parts(), before.audio_parts());
+        assert_eq!(after.audio_source_at(0), before.audio_source_at(1013));
+        assert_eq!(after.beat.unwrap().offset_ms, 221);
+        assert_eq!((after.overlays[0].start_ms, after.overlays[0].end_ms), (0, 1000));
+        for (a, b) in before.lyrics.iter().zip(&after.lyrics) {
+            assert_eq!(a.text, b.text);
+            assert_eq!((a.start_ms, a.end_ms), (b.start_ms + 1013, b.end_ms + 1013));
+        }
+        for i in [0, 1] {
+            let r = e.call(&json!({"op":"close_gap","first":i,"last":i}));
+            assert!(r["error"].is_string());
+            assert_eq!(e.project(), after);
+        }
+        run(&e, json!({"op":"undo"}));
+        assert_eq!(e.project(), before);
+        run(&e, json!({"op":"redo"}));
+        assert_eq!(e.project(), after);
     }
 
     #[test]

@@ -21,7 +21,9 @@ void main() {
     await tester.tap(find.text('선택'));
     await tester.pumpAndSettle();
     expect(find.text('3칸 좌우'), findsNWidgets(2));
-    expect(find.text('2칸 좌우'), findsOneWidget);
+    expect(find.text('2칸 좌우'), findsNWidgets(2));
+    expect(find.text('4칸'), findsNWidgets(2));
+    expect(tester.getTopLeft(find.text('3칸 좌우').first).dx, lessThan(tester.getTopLeft(find.text('2칸 좌우').first).dx));
     await tester.tap(find.text('3칸 좌우').first);
     await tester.pumpAndSettle();
     expect(choice, 'timed:Columns3');
