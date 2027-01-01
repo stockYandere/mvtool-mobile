@@ -278,7 +278,7 @@ mod tests {
                 assert_eq!(entrance.opacity(t as u64, fade), 1.0);
                 assert_eq!(entrance.opacity(2119, fade), 1.0);
             }
-            let saved = mv_core::io::from_json(&mv_core::io::to_json(&p).unwrap()).unwrap();
+            let saved = mv_core::io::from_json(&mv_core::io::to_json(&p)).unwrap();
             assert_eq!(saved.scenes, p.scenes);
             let bad = e.call(&json!({"op":"remove_scenes","indices":[0]}));
             assert!(bad.get("error").is_some());
