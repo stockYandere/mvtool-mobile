@@ -72,8 +72,17 @@ impl AudioData {
 
     /// Loudest absolute sample per `bucket_ms` window, for drawing a waveform.
     pub fn peaks(&self, bucket_ms: u64) -> Vec<f32> {
-        let per = (self.sample_rate as u64 * bucket_ms / 1000).max(1) as usize * self.channels as usize;
-        self.samples.chunks(per).map(|c| c.iter().fold(0.0f32, |m, s| m.max(s.abs()))).collect()
+        // Compute absolute frame boundaries. Rounding every window down
+        // would accumulate half a frame per 10 ms at 22.05 kHz.
+        let step = (self.sample_rate as u64 * bucket_ms).max(1000);
+        let count = (self.frames() as u64 * 1000).div_ceil(step);
+        let boundary = |i: u64| (i * step).div_ceil(1000) as usize * self.channels as usize;
+        (0..count)
+            .map(|i| {
+                let end = boundary(i + 1).min(self.samples.len());
+                self.samples[boundary(i)..end].iter().fold(0.0f32, |m, s| m.max(s.abs()))
+            })
+            .collect()
     }
 }
 
@@ -154,6 +163,19 @@ pub fn decode_text(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn waveform_stays_on_the_source_clock() {
+        for sample_rate in [22_050, 44_100, 48_000] {
+            let frame = sample_rate as usize * 10;
+            let mut samples = vec![0.0; (frame + 1) * 2];
+            samples[2 * frame + 1] = -1.0;
+            let audio = super::AudioData { sample_rate, channels: 2, samples };
+            let peaks = audio.peaks(10);
+            assert_eq!(peaks.len(), 1001);
+            assert_eq!(peaks[1000], 1.0);
+        }
+    }
+
     #[test]
     fn ffmpeg_converts_pictures_it_can_read() {
         let Ok(ffmpeg) = super::find_ffmpeg() else { return };

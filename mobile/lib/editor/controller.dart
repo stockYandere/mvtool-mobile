@@ -12,6 +12,7 @@ import 'package:flutter/widgets.dart';
 import '../engine.dart';
 import '../model.dart';
 import '../platform.dart';
+import 'timeline_sync.dart';
 
 typedef TrayLanding = ({int scene, bool after});
 
@@ -35,7 +36,7 @@ class EditorController extends ChangeNotifier {
   final playhead = ValueNotifier<int>(0);
   bool playing = false;
   Ticker? _ticker;
-  int _playFrom = 0;
+  final _clock = PreviewClock(Native.playerPosition);
   bool _musicOn = false;
   int _musicPart = -1;
 
@@ -433,10 +434,9 @@ class EditorController extends ChangeNotifier {
     }
     if (playhead.value >= total - 50) playhead.value = 0;
     playing = true;
-    _playFrom = playhead.value;
     _ticker?.dispose();
     _ticker = vsync.createTicker((elapsed) {
-      final t = _playFrom + elapsed.inMilliseconds;
+      final t = _clock.tick(elapsed.inMilliseconds);
       if (entranceTarget != null) {
         final end = project.sceneStart(entranceScene!) + (entranceTarget!['duration_ms'] as int);
         if (t >= end) {
@@ -451,7 +451,7 @@ class EditorController extends ChangeNotifier {
         return;
       }
       playhead.value = t;
-      _syncMusic(t);
+      _syncMusic(t, elapsed.inMilliseconds);
     })..start();
     _restartMusic();
     notifyListeners();
@@ -461,6 +461,7 @@ class EditorController extends ChangeNotifier {
     playing = false;
     _ticker?.dispose();
     _ticker = null;
+    _clock.reset(playhead.value);
     _musicOn = false;
     Native.playerPause();
     notifyListeners();
@@ -470,27 +471,33 @@ class EditorController extends ChangeNotifier {
     _musicOn = false;
     Native.playerPause();
     if (playing) {
-      _playFrom = playhead.value;
+      _clock.reset(playhead.value);
       _ticker?.stop();
       _ticker?.start();
-      _syncMusic(playhead.value);
+      _syncMusic(playhead.value, 0);
     }
   }
 
   /// Starts or stops the music as the playhead enters or leaves it, and jumps
   /// over parts that were cut out.
-  void _syncMusic(int t) {
+  void _syncMusic(int t, int elapsedMs) {
     final a = project.audio;
     final at = project.audioSourceAt(t);
-    if (a == null) return;
-    if (at != null && (!_musicOn || at.$1 != _musicPart)) {
+    if (a == null || at == null) {
+      if (_musicOn) {
+        _clock.reset(t, elapsedMs);
+        _musicOn = false;
+        Native.playerPause();
+      }
+      return;
+    }
+    if (!_musicOn || at.$1 != _musicPart) {
+      _clock.reset(t, elapsedMs);
       _musicOn = true;
       _musicPart = at.$1;
       Native.playerPlay(at.$2, (a['volume'] as num).toDouble());
-    } else if (at == null && _musicOn) {
-      _musicOn = false;
-      Native.playerPause();
     }
+    unawaited(_clock.follow(t - at.$2));
   }
 
   /// Selected music part (tap on the music track), for cutting.
@@ -682,6 +689,7 @@ class EditorController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _clock.reset(playhead.value);
     _ticker?.dispose();
     _saveTimer?.cancel();
     Native.playerRelease();

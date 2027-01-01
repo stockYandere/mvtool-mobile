@@ -14,6 +14,7 @@ import '../theme.dart';
 import 'controller.dart';
 import 'preview.dart' show Throttle;
 import 'timeline_snap.dart';
+import 'timeline_sync.dart';
 
 /// Small decoded thumbnails of picture files, shared by every painter.
 class Thumbs extends ChangeNotifier {
@@ -62,6 +63,13 @@ class Timeline extends StatefulWidget {
 class _TimelineState extends State<Timeline> {
   double _pxPerMs = 0.05;
   double _zoomStart = 0.05;
+  final _contacts = <int, Offset>{};
+  bool _pinching = false;
+  double _initialSpan = 0;
+  Timer? _grace;
+  ScaleStartDetails? _pendingStart;
+  ScaleUpdateDetails? _pendingMove;
+  double _pendingDx = 0;
   _Mode _mode = _Mode.none;
   Offset? _down;
   late TimelineSnap _targets;
@@ -102,6 +110,7 @@ class _TimelineState extends State<Timeline> {
   Offset _finger = Offset.zero;
 
   void _rangeStart(LongPressStartDetails d) {
+    if (_pinching) return;
     final y = d.localPosition.dy;
     if (y < _scenesTop || y >= _scenesTop + _sceneH || c.entranceScene != null) return;
     final t = _ms(d.localPosition.dx);
@@ -252,6 +261,7 @@ class _TimelineState extends State<Timeline> {
 
   @override
   void dispose() {
+    _grace?.cancel();
     _edgeScroll?.cancel();
     _ghost?.remove();
     if (c.timelineCutAt == _cutAt) c.timelineCutAt = null;
@@ -259,12 +269,14 @@ class _TimelineState extends State<Timeline> {
     super.dispose();
   }
 
-  /// Zooms so the whole video fits the width, playhead at the start.
+  double _fitScale(int distance) => (math.max(1.0, _width / 2 - 24) / math.max(1, distance)).clamp(0.0001, 0.6);
+
+  /// Keep the same time under the centre line, even during playback.
   void _fit() {
     final total = c.total;
     if (total <= 0 || _width <= 0) return;
-    setState(() => _pxPerMs = ((_width / 2 - 24) / total).clamp(0.004, 0.6));
-    c.seek(0);
+    final head = c.playhead.value;
+    setState(() => _pxPerMs = _fitScale(math.max(head, total - head)));
   }
 
   /// The cut nearest a screen position over the timeline (where a dropped photo goes).
@@ -309,6 +321,7 @@ class _TimelineState extends State<Timeline> {
   }
 
   void _tap(Offset p) {
+    if (_pinching) return;
     final t = _ms(p.dx);
     final y = p.dy;
     final project = c.project;
@@ -364,15 +377,74 @@ class _TimelineState extends State<Timeline> {
     return dl < dr ? left : right;
   }
 
+  // ScaleGestureRecognizer can end and restart as fingers are added or
+  // lifted. Treat the whole contact sequence as a pinch until the last up.
+  void _pointerDown(PointerDownEvent e) {
+    if (_contacts.isEmpty) {
+      _pinching = false;
+      _down = e.localPosition;
+      // Give a second finger time to land before a first move can pause,
+      // seek or change a selected track. Short single drags flush on up.
+      _grace?.cancel();
+      _grace = Timer(const Duration(milliseconds: 75), _flushDrag);
+    }
+    _contacts[e.pointer] = e.localPosition;
+    if (_contacts.length == 2) {
+      _pinching = true;
+      _finishDrag();
+      _rangeDone();
+      _beginZoom();
+    }
+  }
+
+  double get _span => (_contacts.values.first - _contacts.values.last).distance;
+
+  void _beginZoom() {
+    _zoomStart = _pxPerMs;
+    _initialSpan = math.max(1.0, _span);
+  }
+
+  void _pointerMove(PointerMoveEvent e) {
+    if (!_contacts.containsKey(e.pointer)) return;
+    _contacts[e.pointer] = e.localPosition;
+    if (!_pinching || _contacts.length != 2) return;
+    final minimum = math.min(0.004, _fitScale(c.total));
+    final scale = (_zoomStart * _span / _initialSpan).clamp(minimum, 0.6);
+    if (scale != _pxPerMs) setState(() => _pxPerMs = scale);
+  }
+
+  void _pointerEnd(PointerEvent e) {
+    _contacts.remove(e.pointer);
+    if (_contacts.length == 2) _beginZoom();
+    if (e is PointerCancelEvent) _finishDrag();
+  }
+
+  void _flushDrag() {
+    _grace?.cancel();
+    _grace = null;
+    final start = _pendingStart;
+    final move = _pendingMove;
+    final dx = _pendingDx;
+    _pendingStart = null;
+    _pendingMove = null;
+    _pendingDx = 0;
+    if (_pinching || start == null) return;
+    _start(start);
+    if (move != null) _update(move, dx);
+  }
+
   void _start(ScaleStartDetails d) {
+    if (_pinching || d.pointerCount > 1) return;
+    if (_grace != null) {
+      _pendingStart = d;
+      return;
+    }
     final p = _down ?? d.localFocalPoint;
     final y = p.dy;
     _fixedTrim = null;
     _gapTarget = null;
     _heldAt = null;
-    _zoomStart = _pxPerMs;
     _mode = _Mode.scrub;
-    if (d.pointerCount > 1) return;
     if (c.playing) c.pause();
     final project = c.project;
     _minMs = 0;
@@ -478,6 +550,11 @@ class _TimelineState extends State<Timeline> {
   }
 
   void _finishDrag() {
+    _grace?.cancel();
+    _grace = null;
+    _pendingStart = null;
+    _pendingMove = null;
+    _pendingDx = 0;
     _mode = _Mode.none;
     _fixedTrim = null;
     _gapTarget = null;
@@ -515,15 +592,16 @@ class _TimelineState extends State<Timeline> {
     return true;
   }
 
-  void _update(ScaleUpdateDetails d) {
-    if (d.pointerCount > 1) {
-      _finishDrag();
-      setState(() => _pxPerMs = (_zoomStart * d.scale).clamp(0.004, 0.6));
+  void _update(ScaleUpdateDetails d, [double? bufferedDx]) {
+    if (_pinching || d.pointerCount > 1) return;
+    if (_pendingStart != null) {
+      _pendingMove = d;
+      _pendingDx += d.focalPointDelta.dx;
       return;
     }
     if (_mode == _Mode.none) return;
     if (_mode == _Mode.scrub) {
-      c.seek((c.playhead.value - d.focalPointDelta.dx / _pxPerMs).round());
+      c.seek((c.playhead.value - (bufferedDx ?? d.focalPointDelta.dx) / _pxPerMs).round());
       return;
     }
     final raw = _ms(d.localFocalPoint.dx) - _grabMs;
@@ -580,10 +658,16 @@ class _TimelineState extends State<Timeline> {
           onLongPressCancel: _rangeDone,
           onScaleStart: _start,
           onScaleUpdate: _update,
-          onScaleEnd: (_) => _finishDrag(),
+          onScaleEnd: (_) {
+            _flushDrag();
+            _finishDrag();
+          },
           child: Listener(
             behavior: HitTestBehavior.opaque,
-            onPointerDown: (e) => _down = e.localPosition,
+            onPointerDown: _pointerDown,
+            onPointerMove: _pointerMove,
+            onPointerUp: _pointerEnd,
+            onPointerCancel: _pointerEnd,
             child: SingleChildScrollView(
               physics: const NeverScrollableScrollPhysics(),
               child: SizedBox(
@@ -683,7 +767,7 @@ class _TimelinePainter extends CustomPainter {
     for (var t = math.max(0, first); s._x(t) < w; t += step) {
       final x = s._x(t);
       canvas.drawLine(Offset(x, 14), Offset(x, 20), Paint()..color = Colors.white38);
-      _label(canvas, formatTime(t), Offset(x + 3, 2), size: 10, color: Colors.white54);
+      _label(canvas, formatTime(t, tenths: step < 1000), Offset(x + 3, 2), size: 10, color: Colors.white54);
     }
 
     // Scenes.
@@ -693,7 +777,8 @@ class _TimelinePainter extends CustomPainter {
       final scene = p.scenes[i];
       final d = scene['duration_ms'] as int;
       final lyricNumber = p.lyrics.indexWhere((l) => l['start_ms'] == start && l['end_ms'] == start + d) + 1;
-      final r = Rect.fromLTWH(s._x(start) + 1, sceneTop, d * pxPerMs - 2, _sceneH);
+      final gap = math.min(1.0, d * pxPerMs * 0.1);
+      final r = Rect.fromLTWH(s._x(start) + gap, sceneTop, d * pxPerMs - 2 * gap, _sceneH);
       start += d;
       if (r.right < 0 || r.left > w) continue;
       final rr = RRect.fromRectAndRadius(r, const Radius.circular(6));
@@ -833,23 +918,25 @@ class _TimelinePainter extends CustomPainter {
       canvas.save();
       canvas.clipRRect(rr);
       canvas.drawRect(r, Paint()..color = audioColor);
-      final peaks = c.peaks;
-      if (peaks.isNotEmpty) {
+      final parts = p.audioParts();
+      if (c.peaks.isNotEmpty) {
         final wave = Paint()..color = Colors.white.withValues(alpha: 0.55);
-        final barMs = math.max(c.peakMs, (3 / pxPerMs).round());
-        for (var x = math.max(r.left, 0.0); x < math.min(r.right, w); x += 3) {
-          final t = p.audioSourceAt(s._ms(x))?.$2;
-          if (t == null) continue;
-          var peak = 0;
-          for (var b = t ~/ c.peakMs; b <= (t + barMs) ~/ c.peakMs && b < peaks.length; b++) {
-            if (b >= 0) peak = math.max(peak, peaks[b]);
-          }
-          final h = peak / 255 * (_audioH - 10);
-          canvas.drawRect(Rect.fromLTWH(x, r.center.dy - h / 2, 2, math.max(1, h)), wave);
-        }
+        final width = math.max(1.5, c.peakMs * pxPerMs - 1);
+        forEachPeak(
+          peaks: c.peaks,
+          bucketMs: c.peakMs,
+          parts: parts,
+          audioStart: range.$1,
+          visibleStart: s._ms(-width),
+          visibleEnd: s._ms(w + width),
+          pxPerMs: pxPerMs,
+          draw: (time, peak) {
+            final h = math.max(1.0, peak / 255 * (_audioH - 10));
+            canvas.drawRect(Rect.fromCenter(center: Offset(s._x(time), r.center.dy), width: width, height: h), wave);
+          },
+        );
       }
       // Cuts between kept parts.
-      final parts = p.audioParts();
       for (var i = 1; i < parts.length; i++) {
         final x = s._x(p.audioPartStart(i));
         canvas.drawRect(Rect.fromLTWH(x - 1.5, r.top, 3, r.height), Paint()..color = bg);
@@ -859,7 +946,6 @@ class _TimelinePainter extends CustomPainter {
       if (c.sel == Sel.audio) {
         // The whole music with trim handles; the chosen part outlined inside it.
         _handles(canvas, r);
-        final parts = p.audioParts();
         if (parts.length > 1 && c.audioPart < parts.length) {
           final from = p.audioPartStart(c.audioPart);
           final part = Rect.fromLTRB(s._x(from), audioTop + 3, s._x(from + parts[c.audioPart].$2 - parts[c.audioPart].$1), audioTop + _audioH - 3);

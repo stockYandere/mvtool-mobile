@@ -37,6 +37,7 @@ class MainActivity : FlutterActivity() {
     private var preview: MediaPlayer? = null
     private var pending: Pair<String, MethodChannel.Result>? = null
     private var player: MediaPlayer? = null
+    private var playerSeeking = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -287,7 +288,9 @@ class MainActivity : FlutterActivity() {
             }
             "playerLoad" -> {
                 player?.release()
+                playerSeeking = false
                 player = MediaPlayer().apply {
+                    setOnSeekCompleteListener { if (it === player) playerSeeking = false }
                     setDataSource(call.argument<String>("path"))
                     prepare()
                 }
@@ -295,6 +298,7 @@ class MainActivity : FlutterActivity() {
             }
             "playerPlay" -> {
                 player?.let { p ->
+                    playerSeeking = true
                     p.seekTo(call.argument<Number>("ms")?.toLong() ?: 0L, MediaPlayer.SEEK_CLOSEST)
                     p.setVolume(volume(call), volume(call))
                     p.start()
@@ -309,7 +313,7 @@ class MainActivity : FlutterActivity() {
                 player?.setVolume(volume(call), volume(call))
                 result.success(null)
             }
-            "playerPosition" -> result.success(player?.takeIf { it.isPlaying }?.currentPosition ?: -1)
+            "playerPosition" -> result.success(player?.takeIf { !playerSeeking && it.isPlaying }?.currentPosition ?: -1)
             "playerRelease" -> {
                 player?.release()
                 player = null

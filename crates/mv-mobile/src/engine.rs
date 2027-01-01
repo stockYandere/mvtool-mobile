@@ -299,8 +299,9 @@ impl Engine {
             }
             "audio_info" => {
                 let Some(song) = self.song()? else { return Ok(json!({ "duration_ms": 0 })) };
-                let peaks: Vec<u8> = song.data.peaks(50).iter().map(|p| (p.clamp(0.0, 1.0) * 255.0) as u8).collect();
-                Ok(json!({ "duration_ms": song.data.duration_ms(), "peaks": peaks, "bucket_ms": 50 }))
+                let bucket_ms = 10;
+                let peaks: Vec<u8> = song.data.peaks(bucket_ms).iter().map(|p| (p.clamp(0.0, 1.0) * 255.0) as u8).collect();
+                Ok(json!({ "duration_ms": song.data.duration_ms(), "peaks": peaks, "bucket_ms": bucket_ms }))
             }
             "column_slots" => {
                 let slots = layout::vacancies(&self.project(), arg(cmd, "scene")?, arg(cmd, "cell")?)?;
