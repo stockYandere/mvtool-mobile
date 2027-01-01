@@ -103,10 +103,8 @@ impl Export {
             }
             let (project, images, renderer) = (&self.project, &self.images, &self.renderer);
             let (w, h) = (self.width, self.height);
-            let frames: Vec<(u64, Pixmap)> = (self.next..end)
-                .into_par_iter()
-                .map(|f| (f, renderer.frame(project, images, sample(f), w, h, Quality::High)))
-                .collect();
+            let frames: Vec<(u64, Pixmap)> =
+                (self.next..end).into_par_iter().map(|f| (f, renderer.frame(project, images, sample(f), w, h, Quality::High))).collect();
             self.ready.extend(frames);
             self.next = end;
         }
