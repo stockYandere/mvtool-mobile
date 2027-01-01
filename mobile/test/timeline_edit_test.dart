@@ -591,6 +591,9 @@ void main() {
       }
       await push(28);
       await push(3);
+      // No destructive edit before the pinch grace period ends.
+      expect(engine.calls, isEmpty);
+      await tester.pump(const Duration(milliseconds: 80));
       expect(engine.calls.last.$1, 'move_cut');
       expect(engine.calls.last.$2['t'], 2100);
       expect(engine.calls.where((op) => op.$1 == 'absorb_gap'), isEmpty);

@@ -68,8 +68,7 @@ class _TimelineState extends State<Timeline> {
   double _initialSpan = 0;
   Timer? _grace;
   ScaleStartDetails? _pendingStart;
-  ScaleUpdateDetails? _pendingMove;
-  double _pendingDx = 0;
+  final _pendingMoves = <ScaleUpdateDetails>[];
   _Mode _mode = _Mode.none;
   Offset? _down;
   late TimelineSnap _targets;
@@ -423,14 +422,16 @@ class _TimelineState extends State<Timeline> {
     _grace?.cancel();
     _grace = null;
     final start = _pendingStart;
-    final move = _pendingMove;
-    final dx = _pendingDx;
     _pendingStart = null;
-    _pendingMove = null;
-    _pendingDx = 0;
     if (_pinching || start == null) return;
+    // Preserve contact, push and pull-back events even for a very short
+    // trim. A push can end the drag, so drain from a separate snapshot.
+    final moves = _pendingMoves.toList();
+    _pendingMoves.clear();
     _start(start);
-    if (move != null) _update(move, dx);
+    for (final move in moves) {
+      _update(move);
+    }
   }
 
   void _start(ScaleStartDetails d) {
@@ -553,8 +554,7 @@ class _TimelineState extends State<Timeline> {
     _grace?.cancel();
     _grace = null;
     _pendingStart = null;
-    _pendingMove = null;
-    _pendingDx = 0;
+    _pendingMoves.clear();
     _mode = _Mode.none;
     _fixedTrim = null;
     _gapTarget = null;
@@ -592,16 +592,15 @@ class _TimelineState extends State<Timeline> {
     return true;
   }
 
-  void _update(ScaleUpdateDetails d, [double? bufferedDx]) {
+  void _update(ScaleUpdateDetails d) {
     if (_pinching || d.pointerCount > 1) return;
     if (_pendingStart != null) {
-      _pendingMove = d;
-      _pendingDx += d.focalPointDelta.dx;
+      _pendingMoves.add(d);
       return;
     }
     if (_mode == _Mode.none) return;
     if (_mode == _Mode.scrub) {
-      c.seek((c.playhead.value - (bufferedDx ?? d.focalPointDelta.dx) / _pxPerMs).round());
+      c.seek((c.playhead.value - d.focalPointDelta.dx / _pxPerMs).round());
       return;
     }
     final raw = _ms(d.localFocalPoint.dx) - _grabMs;
