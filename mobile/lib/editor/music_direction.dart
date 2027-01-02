@@ -227,9 +227,7 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
               ),
               const SizedBox(height: 10),
               Text(
-                count == 1
-                    ? '구간 안에서 체크하면 구도를 선택할 수 있어요.'
-                    : count > 6
+                count > 6
                     ? '$count장 순차 교체 · 분할은 6장까지 가능해요.'
                     : '$count장 · 분할은 체크한 순서대로 등장해요.',
               ),
@@ -377,7 +375,7 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
                               Text('음악과 SRT를 불러오세요', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
                               SizedBox(height: 10),
                               Text(
-                                '박자에 맞춰 체크한 뒤\n가사를 눌러 구도를 정하세요.',
+                                '가사를 누르면 해당 시간으로 이동해요.\n체크 후 오른쪽 장수를 눌러 구도를 정하세요.',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(height: 1.6, color: Colors.white60),
                               ),
@@ -485,7 +483,7 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
                             return Material(
                               color: i == current ? audioColor : Colors.transparent,
                               child: InkWell(
-                                onTap: () => _edit(s),
+                                onTap: () => c.seek(s.start),
                                 child: Row(
                                   children: [
                                     SizedBox(
@@ -506,10 +504,17 @@ class _MusicDirectionPageState extends State<MusicDirectionPage> with TickerProv
                                         ],
                                       ),
                                     ),
-                                    Text(
-                                      n == 1 ? '1장' : '$n장 ${musicLayouts[plan.layout(s, n)]}',
-                                      style: TextStyle(color: n == 1 ? Colors.white54 : Colors.tealAccent, fontSize: 12),
-                                    ),
+                                    if (n == 1)
+                                      const Text('1장', style: TextStyle(color: Colors.white54, fontSize: 12))
+                                    else
+                                      TextButton(
+                                        onPressed: () => _edit(s),
+                                        style: TextButton.styleFrom(
+                                          foregroundColor: Colors.tealAccent,
+                                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                                        ),
+                                        child: Text('$n장 ${musicLayouts[plan.layout(s, n)]}', style: const TextStyle(fontSize: 12)),
+                                      ),
                                     IconButton(
                                       tooltip: '${s.label} 캐릭터 위치',
                                       onPressed: () {

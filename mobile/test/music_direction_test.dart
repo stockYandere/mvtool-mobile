@@ -67,6 +67,17 @@ void main() {
     expect(find.text('사진'), findsNothing);
     expect(find.text('음악 연출'), findsOneWidget);
     expect(find.text('SRT 2'), findsOneWidget);
+    final firstRow = find.descendant(of: find.byType(ListView), matching: find.text('first line'));
+    await tester.tap(firstRow);
+    await tester.pumpAndSettle();
+    expect(c.playhead.value, 1000);
+    expect(c.playing, isFalse);
+    expect(find.byType(BottomSheet), findsNothing);
+    await tester.tap(find.text('전주'));
+    await tester.pumpAndSettle();
+    expect(c.playhead.value, 0);
+    expect(find.byType(BottomSheet), findsNothing);
+
     for (final t in [1700, 3200, 4000]) {
       c.seek(t);
       await tester.pump();
@@ -80,6 +91,13 @@ void main() {
     await tester.tap(find.byTooltip('마지막 체크 취소'));
     await tester.pump();
     expect(find.text('3장 순차 교체'), findsOneWidget);
+    await tester.tap(find.byTooltip('재생'));
+    await tester.pump();
+    await tester.tap(firstRow);
+    expect(c.playhead.value, 1000);
+    expect(c.playing, isTrue);
+    await tester.pump();
+    expect(find.byType(BottomSheet), findsNothing);
     await tester.tap(find.text('3장 순차 교체'));
     await tester.pumpAndSettle();
     final previews = tester.widgetList<AspectRatio>(find.byType(AspectRatio));
