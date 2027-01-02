@@ -916,11 +916,13 @@ class _TimelinePainter extends CustomPainter {
       final rr = RRect.fromRectAndRadius(r, const Radius.circular(6));
       canvas.save();
       canvas.clipRRect(rr);
-      canvas.drawRect(r, Paint()..color = audioColor);
+      canvas.drawRect(r, Paint()..color = const Color(0xFF124B43));
       final parts = p.audioParts();
       if (c.peaks.isNotEmpty) {
-        final wave = Paint()..color = Colors.white.withValues(alpha: 0.55);
-        final width = math.max(1.5, c.peakMs * pxPerMs - 1);
+        final wave = Paint()..color = const Color(0xFFA2F3DD);
+        final width = math.max(1.1, c.peakMs * pxPerMs);
+        final center = r.center.dy + 5;
+        canvas.drawLine(Offset(r.left, center), Offset(r.right, center), Paint()..color = Colors.white24);
         forEachPeak(
           peaks: c.peaks,
           bucketMs: c.peakMs,
@@ -930,17 +932,47 @@ class _TimelinePainter extends CustomPainter {
           visibleEnd: s._ms(w + width),
           pxPerMs: pxPerMs,
           draw: (time, peak) {
-            final h = math.max(1.0, peak / 255 * (_audioH - 10));
-            canvas.drawRect(Rect.fromCenter(center: Offset(s._x(time), r.center.dy), width: width, height: h), wave);
+            if (peak == 0) return;
+            final h = math.max(1.0, peak / 255 * (_audioH - 16));
+            canvas.drawRect(Rect.fromCenter(center: Offset(s._x(time), center), width: width, height: h), wave);
           },
         );
+      }
+      final beat = c.sourceBeat;
+      if (beat != null) {
+        final guide = Paint()
+          ..strokeWidth = 1.2
+          ..color = const Color(0xFFFFD363);
+        final shadow = Paint()
+          ..strokeWidth = 2.6
+          ..color = Colors.black45;
+        for (final time in visibleBeats(
+          beat: beat,
+          parts: parts,
+          audioStart: range.$1,
+          visibleStart: s._ms(-2),
+          visibleEnd: s._ms(w + 2),
+          pxPerMs: pxPerMs,
+        )) {
+          final x = s._x(time);
+          final top = Offset(x, r.top + 14);
+          final bottom = Offset(x, r.bottom - 2);
+          canvas.drawLine(top, bottom, shadow);
+          canvas.drawLine(top, bottom, guide);
+          canvas.drawCircle(top, 1.6, guide);
+        }
       }
       // Cuts between kept parts.
       for (var i = 1; i < parts.length; i++) {
         final x = s._x(p.audioPartStart(i));
         canvas.drawRect(Rect.fromLTWH(x - 1.5, r.top, 3, r.height), Paint()..color = bg);
       }
-      _label(canvas, '♪ ${p.audioMedia()?['name'] ?? ''}', Offset(math.max(r.left, 0) + 6, r.top + 2), size: 10, maxWidth: math.max(10, r.width - 12));
+      final labelX = math.max(r.left + (c.sel == Sel.audio ? _handle : 0), 0.0) + 5;
+      final available = math.min(w, r.right - (c.sel == Sel.audio ? _handle : 0)) - labelX - 5;
+      if (available > 16) {
+        final prefix = beat == null ? '♪' : '${beat.$1.round()} BPM ·';
+        _label(canvas, '$prefix ${p.audioMedia()?['name'] ?? ''}', Offset(labelX, r.top), size: 9, maxWidth: available);
+      }
       canvas.restore();
       if (c.sel == Sel.audio) {
         // The whole music with trim handles; the chosen part outlined inside it.

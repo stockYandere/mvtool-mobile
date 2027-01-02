@@ -11,6 +11,34 @@ import 'package:mvtool/engine.dart';
 class _Engine extends Fake implements Engine {}
 
 void main() {
+  test('guide lines follow source offset, splice boundaries and timeline moves', () {
+    for (final scale in [0.05, 0.18, 0.6]) {
+      final ticks = visibleBeats(
+        beat: (120.0, 125),
+        parts: [(125, 1125), (2050, 3125)],
+        audioStart: 600,
+        visibleStart: 601,
+        visibleEnd: 3000,
+        pxPerMs: scale,
+      );
+      expect(ticks, [1100, 1675, 2175]);
+    }
+  });
+
+  test('fractional BPM stays aligned at the end of a long song', () {
+    const bpm = 128.7;
+    final expected = 28 + (1599 * 60000 / bpm).round();
+    final ticks = visibleBeats(
+      beat: (bpm, 28),
+      parts: [(0, 900000)],
+      audioStart: 0,
+      visibleStart: expected,
+      visibleEnd: expected + 1,
+      pxPerMs: 0.2,
+    );
+    expect(ticks, [expected]);
+  });
+
   test('beats keep source time through zoom, scrolling and cuts', () {
     final peaks = List.filled(4000, 0);
     peaks[3000] = 220;

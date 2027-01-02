@@ -70,20 +70,44 @@ impl AudioData {
         self.frames() as u64 * 1000 / self.sample_rate as u64
     }
 
-    /// Loudest absolute sample per `bucket_ms` window, for drawing a waveform.
-    pub fn peaks(&self, bucket_ms: u64) -> Vec<f32> {
+    fn windows_ms(&self, bucket_ms: u64) -> impl Iterator<Item = &[f32]> {
         // Compute absolute frame boundaries. Rounding every window down
         // would accumulate half a frame per 10 ms at 22.05 kHz.
         let step = (self.sample_rate as u64 * bucket_ms).max(1000);
         let count = (self.frames() as u64 * 1000).div_ceil(step);
-        let boundary = |i: u64| (i * step).div_ceil(1000) as usize * self.channels as usize;
-        (0..count)
-            .map(|i| {
-                let end = boundary(i + 1).min(self.samples.len());
-                self.samples[boundary(i)..end].iter().fold(0.0f32, |m, s| m.max(s.abs()))
-            })
-            .collect()
+        let boundary = move |i: u64| (i * step).div_ceil(1000) as usize * self.channels as usize;
+        (0..count).map(move |i| &self.samples[boundary(i)..boundary(i + 1).min(self.samples.len())])
     }
+
+    /// Loudest absolute sample in each source window.
+    pub fn peaks(&self, bucket_ms: u64) -> Vec<f32> {
+        self.windows_ms(bucket_ms).map(|s| s.iter().fold(0.0f32, |m, x| m.max(x.abs()))).collect()
+    }
+
+    /// Display only. Short RMS windows retain dynamics even when the song
+    /// repeatedly hits the limiter. Keep a little peak energy for short hits.
+    pub fn waveform(&self, bucket_ms: u64) -> Vec<u8> {
+        let levels: Vec<f32> = self.windows_ms(bucket_ms).map(display_level).collect();
+        if levels.is_empty() {
+            return Vec::new();
+        }
+        // One reference for the whole song, independent of scroll and zoom.
+        let mut sorted = levels.clone();
+        let index = sorted.len() * 98 / 100;
+        let reference = sorted.select_nth_unstable_by(index, f32::total_cmp).1.max(0.06);
+        levels.iter().map(|x| ((x / reference).min(1.0).powf(1.45) * 255.0).round() as u8).collect()
+    }
+}
+
+fn display_level(samples: &[f32]) -> f32 {
+    let mut sum = 0.0;
+    let mut peak = 0.0f32;
+    for &x in samples {
+        sum += x * x;
+        peak = peak.max(x.abs());
+    }
+    let rms = (sum / samples.len() as f32).sqrt();
+    0.9 * rms + 0.1 * peak
 }
 
 /// Decodes any audio file ffmpeg understands to 48 kHz stereo.
@@ -173,7 +197,24 @@ mod tests {
             let peaks = audio.peaks(10);
             assert_eq!(peaks.len(), 1001);
             assert_eq!(peaks[1000], 1.0);
+            let levels = audio.waveform(10);
+            assert_eq!(levels.len(), 1001);
+            assert_eq!(levels[999], 0);
+            assert_eq!(levels[1000], 255);
         }
+    }
+
+    #[test]
+    fn waveform_distinguishes_equal_peaks_and_leaves_silence_empty() {
+        let mut audio = super::AudioData { sample_rate: 1000, channels: 1, samples: vec![0.0; 30] };
+        audio.samples[0] = 1.0;
+        audio.samples[10..20].fill(1.0);
+        assert_eq!(audio.peaks(10), [1.0, 1.0, 0.0]);
+        let levels = audio.waveform(10);
+        assert!((1..128).contains(&levels[0]));
+        assert_eq!(levels[1..], [255, 0]);
+        audio.samples.clear();
+        assert!(audio.waveform(10).is_empty());
     }
 
     #[test]

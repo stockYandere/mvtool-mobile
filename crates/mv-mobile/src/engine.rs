@@ -25,6 +25,8 @@ const PREVIEW_WINDOW_MS: u64 = 6_000;
 pub struct Song {
     pub path: String,
     pub data: AudioData,
+    // Source time is independent of edits to the project beat offset.
+    source_beat: Option<(f32, u64)>,
 }
 
 #[derive(Default)]
@@ -123,7 +125,9 @@ impl Engine {
         {
             return Ok(Some(s.clone()));
         }
-        let song = Arc::new(Song { path: media.path.clone(), data: audio::decode(Path::new(&media.path))? });
+        let data = audio::decode(Path::new(&media.path))?;
+        let source_beat = mv_media::detect_bpm(&data);
+        let song = Arc::new(Song { path: media.path.clone(), data, source_beat });
         self.state.lock().unwrap().song = Some(song.clone());
         Ok(Some(song))
     }
@@ -301,8 +305,14 @@ impl Engine {
                 let Some(song) = self.song()? else { return Ok(json!({ "duration_ms": 0 })) };
                 let preview = opt::<String>(cmd, "preview_wav").is_some_and(|p| audio::preview_wav(&song.data, Path::new(&p)).is_ok());
                 let bucket_ms = 10;
-                let peaks: Vec<u8> = song.data.peaks(bucket_ms).iter().map(|p| (p.clamp(0.0, 1.0) * 255.0) as u8).collect();
-                Ok(json!({ "duration_ms": song.data.duration_ms(), "peaks": peaks, "bucket_ms": bucket_ms, "preview": preview }))
+                let peaks = song.data.waveform(bucket_ms);
+                Ok(json!({
+                    "duration_ms": song.data.duration_ms(),
+                    "peaks": peaks,
+                    "bucket_ms": bucket_ms,
+                    "preview": preview,
+                    "source_beat": song.source_beat,
+                }))
             }
             "column_slots" => {
                 let slots = layout::vacancies(&self.project(), arg(cmd, "scene")?, arg(cmd, "cell")?)?;
@@ -669,7 +679,7 @@ impl Engine {
                     p.beat = beat.map(|(bpm, offset_ms)| mv_core::Beat { bpm, offset_ms });
                     Ok(json!({ "duration_ms": duration, "bpm": beat.map(|b| b.0) }))
                 })?;
-                self.state.lock().unwrap().song = Some(Arc::new(Song { path, data }));
+                self.state.lock().unwrap().song = Some(Arc::new(Song { path, data, source_beat: beat }));
                 Ok(reply)
             }
             "remove_audio" => self.edit(cmd, |p| {
@@ -681,7 +691,7 @@ impl Engine {
             }),
             "detect_beat" => {
                 let Some(song) = self.song()? else { return Err("음악을 먼저 넣어 주세요".into()) };
-                let beat = mv_media::detect_bpm(&song.data);
+                let beat = song.source_beat;
                 self.edit(cmd, |p| {
                     p.beat = beat.map(|(bpm, offset_ms)| mv_core::Beat { bpm, offset_ms });
                     Ok(json!(beat.map(|b| b.0)))

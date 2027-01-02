@@ -23,6 +23,7 @@ class DragSelect extends StatefulWidget {
     required this.indexAt,
     required this.onStart,
     required this.onRange,
+    this.onFinish,
     this.scroll,
     this.axis = Axis.vertical,
   });
@@ -37,6 +38,8 @@ class DragSelect extends StatefulWidget {
 
   /// The finger is now over item `current`; the drag started on `anchor`.
   final void Function(int anchor, int current) onRange;
+
+  final void Function(bool cancelled)? onFinish;
 
   /// Scrolled while the finger rests near an edge.
   final ScrollController? scroll;
@@ -92,7 +95,8 @@ class _DragSelectState extends State<DragSelect> {
     _update();
   }
 
-  void _end() {
+  void _end(bool cancelled) {
+    if (_anchor != null) widget.onFinish?.call(cancelled);
     _edge?.cancel();
     _edge = null;
     _anchor = null;
@@ -107,6 +111,12 @@ class _DragSelectState extends State<DragSelect> {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(onLongPressStart: _start, onLongPressMoveUpdate: _move, onLongPressEnd: (_) => _end(), onLongPressCancel: _end, child: widget.child);
+    return GestureDetector(
+      onLongPressStart: _start,
+      onLongPressMoveUpdate: _move,
+      onLongPressEnd: (_) => _end(false),
+      onLongPressCancel: () => _end(true),
+      child: widget.child,
+    );
   }
 }

@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'drag_select.dart';
 import 'editor/controller.dart';
 import 'editor/direction_link.dart';
 import 'editor/editor_page.dart';
@@ -16,11 +17,13 @@ import 'engine.dart';
 import 'model.dart';
 import 'pickers/subtitle_page.dart';
 import 'platform.dart';
+import 'project_shelf.dart';
 import 'theme.dart';
 import 'update_button.dart';
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.engine});
+  const HomePage({super.key, required this.engine, this.projectsRoot});
+  final Directory? projectsRoot;
   final Engine engine;
 
   @override
@@ -37,7 +40,11 @@ class _Saved {
 }
 
 class _HomePageState extends State<HomePage> {
-  List<_Saved> _projects = [];
+  List<_Saved> _active = [];
+  List<_Saved> _archive = [];
+  bool _archived = false;
+  bool _opening = false;
+  List<_Saved> get _projects => _archived ? _archive : _active;
   List<_Saved> _directions = [];
   final Stopwatch _exitWindow = Stopwatch();
   static const _exitDelay = Duration(seconds: 2);
@@ -48,6 +55,10 @@ class _HomePageState extends State<HomePage> {
       setState(() => _chosen = {});
       _exitWindow.stop();
       _exitWindow.reset();
+      return;
+    }
+    if (_archived) {
+      _showArchive(false);
       return;
     }
     if (_exitWindow.isRunning && _exitWindow.elapsed < _exitDelay) {
@@ -64,16 +75,136 @@ class _HomePageState extends State<HomePage> {
       ..showSnackBar(const SnackBar(content: Text('뒤로가기를 한 번 더 누르면 종료됩니다.'), duration: _exitDelay));
   }
 
-  /// Projects chosen with a long press, to delete several at once.
+  void _showArchive(bool value) {
+    _exitWindow
+      ..stop()
+      ..reset();
+    setState(() {
+      _archived = value;
+      _chosen = {};
+    });
+  }
+
+  void _move(Iterable<String> paths) {
+    final batch = paths.toSet();
+    try {
+      ProjectShelf(_root!).move(batch, archive: !_archived);
+      setState(() {
+        _chosen = {};
+        _readProjects(_root!);
+      });
+      toast(context, _archived ? '${batch.length}개를 내 프로젝트로 복원했어요.' : '${batch.length}개를 보관했어요.');
+    } on FileSystemException {
+      toast(context, '목록을 저장하지 못했어요. 저장 공간을 확인해 주세요.');
+    } catch (_) {
+      toast(context, '보관함 목록을 확인하지 못했어요.');
+    }
+  }
+
+  Future<void> _copy(_Saved p, {required bool edit}) async {
+    if (_opening) return;
+    setState(() => _opening = true);
+    try {
+      final copy = await ProjectShelf(_root!).duplicate(p.dir, p.meta);
+      if (!mounted) return;
+      if (edit) _showArchive(false);
+      await _load();
+      if (edit && mounted) await _open(copy);
+    } catch (_) {
+      if (mounted) toast(context, '복사본을 준비하지 못했어요. 원본은 그대로 있어요.');
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
+  }
+
+  final _scroll = ScrollController();
+  final _viewport = GlobalKey();
+  final _rows = <String, GlobalKey>{};
+  List<_Saved> _before = [];
+  List<String> _base = [];
+  bool _sorting = false;
+  String? _held;
+
+  int? _indexAt(Offset point) {
+    final box = _viewport.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || _projects.isEmpty) return null;
+    final y = box.localToGlobal(point).dy;
+    for (var i = 0; i < _projects.length; i++) {
+      final row = _rows[_projects[i].dir.path]?.currentContext?.findRenderObject() as RenderBox?;
+      if (row == null || !row.attached || !row.hasSize) continue;
+      final top = row.localToGlobal(Offset.zero).dy;
+      if (y >= top && y < top + row.size.height) return i;
+    }
+    return null;
+  }
+
+  void _beginDrag(int index) {
+    _before = [..._projects];
+    _base = _chosen.toList();
+    _sorting = !_archived && _chosen.isEmpty;
+    _held = _before[index].dir.path;
+    _drag(index, index);
+  }
+
+  void _drag(int anchor, int current) {
+    if (_held == null || _before.length != _projects.length) return;
+    setState(() {
+      if (_sorting) {
+        final next = [..._before];
+        final item = next.removeAt(anchor);
+        next.insert(current, item);
+        _active = next;
+      } else {
+        final paths = [for (final p in _before) p.dir.path];
+        _chosen = dragSelection(_base, paths, anchor, current, _base.contains(_held)).toSet();
+      }
+    });
+  }
+
+  void _finishDrag(bool cancelled) {
+    if (_held == null) return;
+    setState(() {
+      if (cancelled) {
+        _chosen = _base.toSet();
+        if (_sorting) _active = _before;
+      } else if (_sorting) {
+        final oldIndex = _before.indexWhere((p) => p.dir.path == _held);
+        if (_active[oldIndex].dir.path == _held) {
+          _chosen = {_held!};
+        } else {
+          try {
+            ProjectShelf(_root!).saveOrder(_active.map((p) => p.dir.path));
+          } on FileSystemException {
+            _active = _before;
+            toast(context, '순서를 저장하지 못했어요.');
+          }
+        }
+      }
+      _held = null;
+      _before = [];
+      _sorting = false;
+    });
+  }
+
+  /// Multi-selection is always scoped to the current list.
   Set<String> _chosen = {};
 
   void _toggle(_Saved p) => setState(() => _chosen = _chosen.contains(p.dir.path) ? (_chosen.toSet()..remove(p.dir.path)) : {..._chosen, p.dir.path});
 
   Future<void> _deleteChosen() async {
     final ok = await confirm(context, '프로젝트 ${_chosen.length}개를 삭제할까요?', '삭제');
-    if (!ok) return;
-    for (final p in _projects.where((p) => _chosen.contains(p.dir.path))) {
-      p.dir.deleteSync(recursive: true);
+    if (!ok || !mounted) return;
+    _removeSelected();
+  }
+
+  void _removeSelected() {
+    try {
+      for (final p in _projects.where((p) => _chosen.contains(p.dir.path))) {
+        p.dir.deleteSync(recursive: true);
+      }
+      if (_archived) ProjectShelf(_root!).move(_chosen, archive: false);
+    } on FileSystemException {
+      toast(context, '일부 프로젝트를 삭제하지 못했어요.');
     }
     setState(() => _chosen = {});
     _load();
@@ -107,6 +238,7 @@ class _HomePageState extends State<HomePage> {
   bool _again = false;
   @override
   void dispose() {
+    _scroll.dispose();
     _arrivals.cancel();
     super.dispose();
   }
@@ -229,7 +361,14 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _load() async {
-    final root = Directory('${await Native.filesDir()}/projects')..createSync(recursive: true);
+    final root = widget.projectsRoot ?? Directory('${await Native.filesDir()}/projects');
+    root.createSync(recursive: true);
+    if (mounted) setState(() => _readProjects(root));
+  }
+
+  void _readProjects(Directory root) {
+    _held = null;
+    _sorting = false;
     final list = <_Saved>[];
     for (final d in root.listSync().whereType<Directory>()) {
       final meta = File('${d.path}/meta.json');
@@ -241,12 +380,31 @@ class _HomePageState extends State<HomePage> {
       }
     }
     list.sort((a, b) => b.updated.compareTo(a.updated));
-    if (!mounted) return;
-    setState(() {
-      _root = root;
-      _projects = list.where((p) => !p.music).toList();
-      _directions = list.where((p) => p.music).toList();
-    });
+    final paths = list.map((p) => p.dir.path).toSet();
+    _rows.removeWhere((path, _) => !paths.contains(path));
+    _root = root;
+    Set<String> archived;
+    try {
+      archived = ProjectShelf(root).read();
+    } catch (_) {
+      // Keep projects accessible even if the archive index is damaged.
+      archived = {};
+    }
+    _active = list.where((p) => !p.music && !archived.contains(p.dir.path)).toList();
+    _archive = list.where((p) => !p.music && archived.contains(p.dir.path)).toList();
+    _directions = list.where((p) => p.music).toList();
+    try {
+      final rank = ProjectShelf(root).ranks();
+      if (rank.isNotEmpty) {
+        _active.sort((a, b) {
+          final order = (rank[a.dir.path] ?? -1).compareTo(rank[b.dir.path] ?? -1);
+          return order == 0 ? b.updated.compareTo(a.updated) : order;
+        });
+      }
+    } catch (_) {
+      // A damaged order file must not prevent opening projects.
+    }
+    _chosen = _chosen.intersection(_projects.map((p) => p.dir.path).toSet());
   }
 
   Future<void> _editTools() async {
@@ -446,7 +604,12 @@ class _HomePageState extends State<HomePage> {
             if (p.music)
               ListTile(leading: const Icon(Icons.movie_outlined), title: const Text('일반 편집기에서 열기'), onTap: () => Navigator.pop(context, 'edit')),
             ListTile(leading: const Icon(Icons.edit), title: const Text('이름 바꾸기'), onTap: () => Navigator.pop(context, 'rename')),
-            ListTile(leading: const Icon(Icons.copy), title: const Text('복제'), onTap: () => Navigator.pop(context, 'copy')),
+            ListTile(
+              leading: Icon(_archived ? Icons.unarchive_outlined : Icons.archive_outlined),
+              title: Text(_archived ? '내 프로젝트로 복원' : '보관함에 넣기'),
+              onTap: () => Navigator.pop(context, 'move'),
+            ),
+            if (!_archived) ListTile(leading: const Icon(Icons.copy), title: const Text('복제'), onTap: () => Navigator.pop(context, 'copy')),
             ListTile(
               leading: const Icon(Icons.delete_outline, color: Colors.redAccent),
               title: const Text('삭제'),
@@ -466,16 +629,17 @@ class _HomePageState extends State<HomePage> {
           p.meta['name'] = name.trim();
           File('${p.dir.path}/meta.json').writeAsStringSync(jsonEncode(p.meta));
         }
+      case 'move':
+        _move([p.dir.path]);
+        return;
       case 'copy':
-        final dir = Directory('${_root!.path}/${DateTime.now().millisecondsSinceEpoch}')..createSync();
-        for (final f in p.dir.listSync().whereType<File>()) {
-          f.copySync('${dir.path}/${f.uri.pathSegments.last}');
-        }
-        final meta = {...p.meta, 'name': '${p.name} 복사본', 'updated': DateTime.now().millisecondsSinceEpoch};
-        File('${dir.path}/meta.json').writeAsStringSync(jsonEncode(meta));
+        return _copy(p, edit: false);
       case 'delete':
         final ok = await confirm(context, '"${p.name}"을(를) 삭제할까요?', '삭제');
-        if (ok) p.dir.deleteSync(recursive: true);
+        if (!ok || !mounted) return;
+        _chosen = {p.dir.path};
+        _removeSelected();
+        return;
     }
     _load();
   }
@@ -487,119 +651,173 @@ class _HomePageState extends State<HomePage> {
       onPopInvokedWithResult: _handleBack,
       child: Scaffold(
         appBar: _chosen.isEmpty
-            ? AppBar(
-                actions: [
-                  if (_directions.isNotEmpty) IconButton(tooltip: '음악 연출 기록', icon: const Icon(Icons.history), onPressed: _history),
-                  TextButton.icon(onPressed: _editTools, icon: const Icon(Icons.tune, size: 19), label: const Text('도구 편집')),
-                ],
-                title: const Text('MV Tool', style: TextStyle(fontWeight: FontWeight.w700)),
-              )
+            ? _archived
+                ? AppBar(
+                    leading: BackButton(onPressed: () => _showArchive(false)),
+                    title: const Text('보관함'),
+                  )
+                : AppBar(
+                    actions: [
+                      if (_directions.isNotEmpty) IconButton(tooltip: '음악 연출 기록', icon: const Icon(Icons.history), onPressed: _history),
+                      TextButton.icon(onPressed: _editTools, icon: const Icon(Icons.tune, size: 19), label: const Text('도구 편집')),
+                    ],
+                    title: const Text('MV Tool', style: TextStyle(fontWeight: FontWeight.w700)),
+                  )
             : AppBar(
                 leading: IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => _chosen = {})),
-                title: Text('${_chosen.length}개 선택'),
+                titleSpacing: 0,
+                title: FittedBox(fit: BoxFit.scaleDown, child: Text('${_chosen.length}개 선택')),
                 actions: [
                   TextButton(onPressed: () => setState(() => _chosen = {for (final p in _projects) p.dir.path}), child: const Text('전체')),
+                  TextButton.icon(
+                    icon: Icon(_archived ? Icons.unarchive_outlined : Icons.archive_outlined, size: 19),
+                    label: Text(_archived ? '복원' : '보관'),
+                    onPressed: () => _move(_chosen),
+                  ),
                   IconButton(tooltip: '삭제', icon: const Icon(Icons.delete_outline), onPressed: _deleteChosen),
                 ],
               ),
-        body: CustomScrollView(
-          slivers: [
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(16, 8, 16, Native.android ? 8 : 20),
-                child: Row(
-                  children: [
-                    for (final music in [false, true]) ...[
-                      if (music) const SizedBox(width: 10),
-                      Expanded(
-                        child: Material(
-                          color: music ? audioColor : accent,
-                          borderRadius: BorderRadius.circular(14),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(14),
-                            onTap: _root == null || _chosen.isNotEmpty
-                                ? null
-                                : music
-                                ? () => _music()
-                                : _create,
-                            child: SizedBox(
-                              height: 96,
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(music ? Icons.graphic_eq : Icons.add_circle_outline, size: 28, color: Colors.white),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    music ? '음악 연출' : '새 프로젝트',
-                                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: Colors.white),
+        body: AbsorbPointer(
+          absorbing: _opening,
+          child: DragSelect(
+            key: _viewport,
+            indexAt: _indexAt,
+            onStart: _beginDrag,
+            onRange: _drag,
+            onFinish: _finishDrag,
+            scroll: _scroll,
+            child: CustomScrollView(
+              key: ValueKey(_archived),
+              controller: _scroll,
+              slivers: [
+                if (!_archived) SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(16, 8, 16, Native.android ? 8 : 20),
+                    child: Row(
+                      children: [
+                        for (final music in [false, true]) ...[
+                          if (music) const SizedBox(width: 10),
+                          Expanded(
+                            child: Material(
+                              color: music ? audioColor : accent,
+                              borderRadius: BorderRadius.circular(14),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(14),
+                                onTap: _root == null || _chosen.isNotEmpty
+                                    ? null
+                                    : music
+                                    ? () => _music()
+                                    : _create,
+                                child: SizedBox(
+                                  height: 96,
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(music ? Icons.graphic_eq : Icons.add_circle_outline, size: 28, color: Colors.white),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        music ? '음악 연출' : '새 프로젝트',
+                                        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: Colors.white),
+                                      ),
+                                    ],
                                   ),
-                                ],
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-            if (Native.android && _chosen.isEmpty) const SliverToBoxAdapter(child: LinkedUpdates()),
-            if (_projects.isNotEmpty)
-              const SliverToBoxAdapter(
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  child: Text('내 프로젝트', style: TextStyle(fontSize: 15, color: Colors.white70)),
-                ),
-              ),
-            if (_projects.isEmpty)
-              const SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(
-                  child: Text(
-                    '사진을 고르고 음악을 넣으면\n자동으로 뮤직비디오가 됩니다',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: Colors.white54, height: 1.6),
-                  ),
-                ),
-              ),
-            SliverList.builder(
-              itemCount: _projects.length,
-              itemBuilder: (context, i) {
-                final p = _projects[i];
-                final thumb = p.meta['thumb'] as String?;
-                final ms = (p.meta['duration_ms'] as int?) ?? 0;
-                final when = DateTime.fromMillisecondsSinceEpoch(p.updated);
-                return ListTile(
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                  leading: ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: SizedBox(
-                      width: 56,
-                      height: 56,
-                      child: thumb != null && File(thumb).existsSync()
-                          ? Image.file(File(thumb), fit: BoxFit.cover, cacheWidth: 168)
-                          : Container(
-                              color: panel,
-                              child: Icon(p.music ? Icons.graphic_eq : Icons.movie_outlined, color: p.music ? Colors.tealAccent : Colors.white38),
-                            ),
+                        ],
+                      ],
                     ),
                   ),
-                  title: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                  subtitle: Text(
-                    '${p.music ? '음악 연출 · ' : ''}${formatTime(ms)} · ${when.month}월 ${when.day}일 ${when.hour}:${when.minute.toString().padLeft(2, '0')}',
-                    style: const TextStyle(color: Colors.white54, fontSize: 12),
+                ),
+                if (!_archived && Native.android) const SliverToBoxAdapter(child: LinkedUpdates()),
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: SizedBox(
+                      height: 44,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              _archived ? '누르면 원본을 남기고 복사본을 열어요.' : '내 프로젝트',
+                              style: const TextStyle(fontSize: 14, color: Colors.white70),
+                            ),
+                          ),
+                          if (!_archived)
+                            TextButton.icon(
+                              onPressed: _chosen.isEmpty ? () => _showArchive(true) : null,
+                              icon: const Icon(Icons.inventory_2_outlined, size: 18),
+                              label: Text('보관함 ${_archive.length}'),
+                            ),
+                        ],
+                      ),
+                    ),
                   ),
-                  selected: _chosen.contains(p.dir.path),
-                  trailing: _chosen.isEmpty
-                      ? IconButton(icon: const Icon(Icons.more_vert), onPressed: () => _menu(p))
-                      : Checkbox(value: _chosen.contains(p.dir.path), onChanged: (_) => _toggle(p)),
-                  onTap: () => _chosen.isEmpty ? (p.music ? _music(p.dir) : _open(p.dir)) : _toggle(p),
-                  onLongPress: () => _toggle(p),
-                );
-              },
+                ),
+                if (_projects.isEmpty)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(
+                      child: Text(
+                        _archived ? '보관한 프로젝트가 없어요.' : '사진을 고르고 음악을 넣으면\n자동으로 뮤직비디오가 됩니다',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.white54, height: 1.6),
+                      ),
+                    ),
+                  ),
+                SliverList.builder(
+                  findChildIndexCallback: (key) {
+                    final index = _projects.indexWhere((p) => _rows[p.dir.path] == key);
+                    return index < 0 ? null : index;
+                  },
+                  itemCount: _projects.length,
+                  itemBuilder: (context, i) {
+                    final p = _projects[i];
+                    final thumb = p.meta['thumb'] as String?;
+                    final ms = (p.meta['duration_ms'] as int?) ?? 0;
+                    final when = DateTime.fromMillisecondsSinceEpoch(p.updated);
+                    return ListTile(
+                      key: _rows.putIfAbsent(p.dir.path, () => GlobalKey()),
+                      selectedTileColor: const Color(0x287C5CFF),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                      leading: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: SizedBox(
+                          width: 56,
+                          height: 56,
+                          child: thumb != null && File(thumb).existsSync()
+                              ? Image.file(File(thumb), fit: BoxFit.cover, cacheWidth: 168)
+                              : Container(
+                                  color: panel,
+                                  child: Icon(p.music ? Icons.graphic_eq : Icons.movie_outlined, color: p.music ? Colors.tealAccent : Colors.white38),
+                                ),
+                        ),
+                      ),
+                      title: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      subtitle: Text(
+                        '${p.music ? '음악 연출 · ' : ''}${formatTime(ms)} · ${when.month}월 ${when.day}일 ${when.hour}:${when.minute.toString().padLeft(2, '0')}',
+                        style: const TextStyle(color: Colors.white54, fontSize: 12),
+                      ),
+                      selected: _chosen.contains(p.dir.path) || (_sorting && p.dir.path == _held),
+                      trailing: _chosen.isEmpty
+                          ? IconButton(icon: const Icon(Icons.more_vert), onPressed: () => _menu(p))
+                          : Checkbox(value: _chosen.contains(p.dir.path), onChanged: (_) => _toggle(p)),
+                      onTap: () {
+                        if (_chosen.isNotEmpty) {
+                          _toggle(p);
+                        } else if (_archived) {
+                          _copy(p, edit: true);
+                        } else {
+                          _open(p.dir);
+                        }
+                      },
+                    );
+                  },
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );

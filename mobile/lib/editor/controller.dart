@@ -54,6 +54,7 @@ class EditorController extends ChangeNotifier {
   /// Waveform: loudness 0 – 255 per [peakMs].
   List<int> peaks = const [];
   int peakMs = 50;
+  (double, int)? sourceBeat;
   String? _loadedMusic;
   int _audioGeneration = 0;
 
@@ -510,6 +511,7 @@ class EditorController extends ChangeNotifier {
     if (path == _loadedMusic) return;
     _loadedMusic = path;
     peaks = const [];
+    sourceBeat = null;
     final generation = ++_audioGeneration;
     await Native.playerRelease();
     if (generation != _audioGeneration) return;
@@ -537,6 +539,9 @@ class EditorController extends ChangeNotifier {
         if (generation != _audioGeneration) return;
         peaks = ((info['peaks'] as List?) ?? const []).cast<int>();
         peakMs = (info['bucket_ms'] as int?) ?? 50;
+        if (info['source_beat'] case [num bpm, int offset]) {
+          sourceBeat = (bpm.toDouble(), offset);
+        }
         if (info['preview'] == true && wav != null) {
           try {
             await Native.playerLoad(wav);

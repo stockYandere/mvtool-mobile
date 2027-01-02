@@ -14,7 +14,7 @@ void forEachPeak({
 }) {
   if (peaks.isEmpty || bucketMs <= 0 || pxPerMs <= 0) return;
   var stride = 1;
-  while (stride * bucketMs * pxPerMs < 2) {
+  while (stride * bucketMs * pxPerMs < 1.0) {
     stride *= 2;
   }
   var cursor = audioStart;
@@ -37,6 +37,44 @@ void forEachPeak({
       }
       final time = offset + best * bucketMs;
       if (time >= visibleStart && time < visibleEnd) draw(time, peaks[best]);
+    }
+  }
+}
+
+/// Project the original beat grid onto each retained interval. Round each
+/// timestamp independently, so fractional tempos never accumulate error.
+Iterable<int> visibleBeats({
+  required (double, int) beat,
+  required List<(int, int)> parts,
+  required int audioStart,
+  required int visibleStart,
+  required int visibleEnd,
+  required double pxPerMs,
+}) sync* {
+  final (bpm, origin) = beat;
+  if (!bpm.isFinite || bpm < 1 || bpm > 1000 || pxPerMs <= 0) return;
+  final period = 60000 / bpm;
+  var stride = 1;
+  while (period * stride * pxPerMs < 10) {
+    stride *= 2;
+  }
+  var cursor = audioStart;
+  int? previous;
+  for (final (from, to) in parts) {
+    final shift = cursor - from;
+    cursor = shift + to;
+    final left = math.max(from, visibleStart - shift);
+    final right = math.min(to, visibleEnd - shift);
+    if (left >= right) continue;
+    final first = math.max(0, ((left - origin) / (period * stride)).floor()) * stride;
+    for (var index = first; ; index += stride) {
+      final source = (origin + index * period).round();
+      if (source >= right) break;
+      if (source < left) continue;
+      final time = source + shift;
+      if (previous != null && (time - previous) * pxPerMs < 5) continue;
+      yield time;
+      previous = time;
     }
   }
 }
