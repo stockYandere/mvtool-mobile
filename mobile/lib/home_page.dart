@@ -120,10 +120,8 @@ class _HomePageState extends State<HomePage> {
   final _scroll = ScrollController();
   final _viewport = GlobalKey();
   final _rows = <String, GlobalKey>{};
-  List<_Saved> _before = [];
+  List<String> _dragPaths = [];
   List<String> _base = [];
-  bool _sorting = false;
-  String? _held;
 
   int? _indexAt(Offset point) {
     final box = _viewport.currentContext?.findRenderObject() as RenderBox?;
@@ -139,51 +137,21 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _beginDrag(int index) {
-    _before = [..._projects];
+    _dragPaths = [for (final p in _projects) p.dir.path];
     _base = _chosen.toList();
-    _sorting = !_archived && _chosen.isEmpty;
-    _held = _before[index].dir.path;
     _drag(index, index);
   }
 
   void _drag(int anchor, int current) {
-    if (_held == null || _before.length != _projects.length) return;
-    setState(() {
-      if (_sorting) {
-        final next = [..._before];
-        final item = next.removeAt(anchor);
-        next.insert(current, item);
-        _active = next;
-      } else {
-        final paths = [for (final p in _before) p.dir.path];
-        _chosen = dragSelection(_base, paths, anchor, current, _base.contains(_held)).toSet();
-      }
-    });
+    if (_dragPaths.isEmpty) return;
+    final removing = _base.contains(_dragPaths[anchor]);
+    setState(() => _chosen = dragSelection(_base, _dragPaths, anchor, current, removing).toSet());
   }
 
   void _finishDrag(bool cancelled) {
-    if (_held == null) return;
-    setState(() {
-      if (cancelled) {
-        _chosen = _base.toSet();
-        if (_sorting) _active = _before;
-      } else if (_sorting) {
-        final oldIndex = _before.indexWhere((p) => p.dir.path == _held);
-        if (_active[oldIndex].dir.path == _held) {
-          _chosen = {_held!};
-        } else {
-          try {
-            ProjectShelf(_root!).saveOrder(_active.map((p) => p.dir.path));
-          } on FileSystemException {
-            _active = _before;
-            toast(context, '순서를 저장하지 못했어요.');
-          }
-        }
-      }
-      _held = null;
-      _before = [];
-      _sorting = false;
-    });
+    if (cancelled && _dragPaths.isNotEmpty) setState(() => _chosen = _base.toSet());
+    _dragPaths = [];
+    _base = [];
   }
 
   /// Multi-selection is always scoped to the current list.
@@ -367,8 +335,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _readProjects(Directory root) {
-    _held = null;
-    _sorting = false;
+    _finishDrag(false);
     final list = <_Saved>[];
     for (final d in root.listSync().whereType<Directory>()) {
       final meta = File('${d.path}/meta.json');
@@ -393,17 +360,6 @@ class _HomePageState extends State<HomePage> {
     _active = list.where((p) => !p.music && !archived.contains(p.dir.path)).toList();
     _archive = list.where((p) => !p.music && archived.contains(p.dir.path)).toList();
     _directions = list.where((p) => p.music).toList();
-    try {
-      final rank = ProjectShelf(root).ranks();
-      if (rank.isNotEmpty) {
-        _active.sort((a, b) {
-          final order = (rank[a.dir.path] ?? -1).compareTo(rank[b.dir.path] ?? -1);
-          return order == 0 ? b.updated.compareTo(a.updated) : order;
-        });
-      }
-    } catch (_) {
-      // A damaged order file must not prevent opening projects.
-    }
     _chosen = _chosen.intersection(_projects.map((p) => p.dir.path).toSet());
   }
 
@@ -799,7 +755,7 @@ class _HomePageState extends State<HomePage> {
                         '${p.music ? '음악 연출 · ' : ''}${formatTime(ms)} · ${when.month}월 ${when.day}일 ${when.hour}:${when.minute.toString().padLeft(2, '0')}',
                         style: const TextStyle(color: Colors.white54, fontSize: 12),
                       ),
-                      selected: _chosen.contains(p.dir.path) || (_sorting && p.dir.path == _held),
+                      selected: _chosen.contains(p.dir.path),
                       trailing: _chosen.isEmpty
                           ? IconButton(icon: const Icon(Icons.more_vert), onPressed: () => _menu(p))
                           : Checkbox(value: _chosen.contains(p.dir.path), onChanged: (_) => _toggle(p)),

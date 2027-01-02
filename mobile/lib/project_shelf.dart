@@ -28,21 +28,6 @@ class ProjectShelf {
     temp.renameSync(_index.path);
   }
 
-  File get _order => File('${root.path}/order.json');
-
-  void saveOrder(Iterable<String> paths) {
-    final temp = File('${_order.path}.tmp');
-    temp.writeAsStringSync(jsonEncode([for (final path in paths) path.split('/').last]), flush: true);
-    temp.renameSync(_order.path);
-  }
-
-  // New projects stay on top. Editing an existing project keeps its place.
-  Map<String, int> ranks() {
-    if (!_order.existsSync()) return {};
-    final names = (jsonDecode(_order.readAsStringSync()) as List).cast<String>();
-    return {for (var i = 0; i < names.length; i++) '${root.path}/${names[i]}': i};
-  }
-
   /// Copy editable files before publishing the project. Imported media in
   /// the shared media folder is immutable and stays shared.
   Future<Directory> duplicate(Directory source, Map<String, dynamic> meta) async {

@@ -39,7 +39,7 @@ void main() {
     expect(root.listSync().whereType<Directory>(), hasLength(3));
   });
 
-  testWidgets('drag to reorder, hold to select, sweep and archive, then restore', (tester) async {
+  testWidgets('sweep selects immediately in recent order, archive and restore still work', (tester) async {
     final root = Directory.systemTemp.createTempSync('home-');
     addTearDown(() => root.deleteSync(recursive: true));
     final a = _project(root, 'A', 3);
@@ -61,16 +61,17 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    final oldOrder = File('${root.path}/order.json')..writeAsStringSync(jsonEncode(['C', 'B', 'A']));
     await showHome();
+    final firstY = tester.getTopLeft(find.text('A')).dy;
+    expect(firstY, lessThan(tester.getTopLeft(find.text('B')).dy));
     await drag('A', 'C');
-    expect(ProjectShelf(root).ranks(), {b.path: 0, c.path: 1, a.path: 2});
-    await tester.pumpWidget(const SizedBox());
-    await showHome();
-    expect(tester.getTopLeft(find.text('A')).dy, greaterThan(tester.getTopLeft(find.text('C')).dy));
-    await tester.longPress(find.text('B'));
-    await tester.pumpAndSettle();
+    expect(find.text('3개 선택'), findsOneWidget);
+    expect(tester.getTopLeft(find.text('A')).dy, firstY);
+    expect(jsonDecode(oldOrder.readAsStringSync()), ['C', 'B', 'A']);
+    await drag('C', 'B');
     expect(find.text('1개 선택'), findsOneWidget);
-    await drag('C', 'A');
+    await drag('B', 'C');
     expect(find.text('3개 선택'), findsOneWidget);
     await tester.tap(find.text('보관'));
     await tester.pumpAndSettle();
